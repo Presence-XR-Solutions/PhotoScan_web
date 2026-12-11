@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PhotoScan Web</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top) 10px calc(10px + env(safe-area-inset-bottom))}
+.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+button{font:inherit;padding:12px 16px;border:0;border-radius:10px;background:#1d6fe8;color:#fff}
+button.sec{background:#444}button.red{background:#c0392b}
+#msg{text-align:center;font-size:20px;text-shadow:0 0 5px #000,0 0 5px #000;padding-top:8px}
+#info{text-align:center;font-size:15px;text-shadow:0 0 5px #000}
+#start{position:fixed;inset:0;background:#111;padding:24px;overflow:auto;z-index:5}
+#start label{display:block;margin:14px 0}select{font:inherit;padding:6px}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas><div id="flash"></div>
+<div id="ui"><div><div id="msg"></div><div id="info"></div></div>
+<div class="bar"><button id="fix">Fijar centro</button><button id="man" class="sec">Foto manual</button>
+<button id="sec" class="sec">Nuevo tramo</button><button id="end" class="red">Terminar y descargar</button></div></div>
+<div id="start"><h2>PhotoScan Web</h2>
+<p>Captura guiada para fotogrametría de tuberías. Pon el móvil en horizontal.</p>
+<label>Alturas por anillo <select id="lv"><option value="3">3</option><option value="2">2</option></select></label>
+<label>Paso angular <select id="st"><option value="15">15° (24 fotos/anillo)</option><option value="20">20° (18 fotos/anillo)</option><option value="12">12° (30 fotos/anillo)</option></select></label>
+<button id="go">Empezar</button>
+<p id="old"></p></div>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), cv=$('c'), g=cv.getContext('2d');
+const PITCH={3:[0,-25,-50],2:[-8,-40]};
+let cfg,track,ic,db,raw,h0=null,section=1,done=[],busy=false,okSince=0,count=0,lt=0,speed=0,cand=null;
+let sf=[0,1,0],last=[0,1,0];
+const R=Math.PI/180, angdiff=(a,b)=>((a-b+540)%360)-180;
+
+/* ---- IndexedDB: las fotos se guardan en el móvil para no perderlas ---- */
+const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open('photoscan',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const st=m=>db.transaction('p',m).objectStore('p');
+const put=(k,x)=>new Promise((res,rej)=>{const q=st('readwrite').put(x,k);q.onsuccess=res;q.onerror=()=>rej(q.error)});
+const all=()=>new Promise(res=>{const o=[],q=st('readonly').openCursor();q.onsuccess=()=>{const c=q.result;if(c){o.push([c.key,c.value]);c.continue()}else res(o)}});
+const wipe=()=>new Promise(res=>{const q=st('readwrite').clear();q.onsuccess=res});
+
+(async()=>{try{db=await openDB();const a=await all();if(a.length){count=a.length;
+ $('old').innerHTML=`Hay <b>${a.length}</b> fotos guardadas de una sesión anterior. <button id="od" class="sec">Descargar</button> <button id="ow" class="red">Borrar</button>`;
+ $('od').onclick=finish;$('ow').onclick=async()=>{await wipe();count=0;$('old').textContent='Borrado.'}}}catch(e){}})();
+
+/* ---- Orientación: vector hacia donde mira la cámara trasera ---- */
+function onOri(e){if(e.alpha==null)return;raw=e;
+ const a=e.alpha*R,b=e.beta*R,c=e.gamma*R;
+ const f=[-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),
+          -(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),
+          -Math.cos(b)*Math.cos(c)];
+ sf=sf.map((x,i)=>x*.6+f[i]*.4);const n=Math.hypot(...sf);sf=sf.map(x=>x/n)}
+const pose=()=>({h:(Math.atan2(sf[0],sf[1])/R+360)%360,e:Math.asin(Math.max(-1,Math.min(1,sf[2])))/R});
+
+/* ---- Inicio ---- */
+$('go').onclick=async()=>{
+ const levels=+$('lv').value,step=+$('st').value;
+ cfg={step,n:Math.round(360/step),pitch:PITCH[levels]};
+ try{
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw'Permiso de sensores denegado';
+  if(!db)db=await openDB();
+  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});
+  v.srcObject=s;track=s.getVideoTracks()[0];if('ImageCapture' in window)ic=new ImageCapture(track);
+  addEventListener('deviceorientation',onOri);
+  try{await navigator.wakeLock.request('screen')}catch{}
+  try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch{}
+  $('start').hidden=true;newSection();requestAnimationFrame(loop);
+ }catch(e){alert('Error: '+e+'\n(Hace falta HTTPS y dar permiso a cámara y sensores)')}};
+
+function newSection(){done=cfg.pitch.map(()=>Array(cfg.n).fill(false));h0=null}
+$('fix').onclick=()=>{h0=pose().h};
+$('sec').onclick=()=>{section++;newSection()};
+$('man').onclick=()=>capture(null,null,true);
+$('end').onclick=finish;
+
+/* ---- Bucle: guiado + disparo automático ---- */
+function loop(t){
+ const dt=(t-lt)/1000;lt=t;
+ if(dt>0){const d=Math.min(1,sf[0]*last[0]+sf[1]*last[1]+sf[2]*last[2]);speed=Math.acos(d)/R/dt;last=sf.slice()}
+ const p=pose(),aTol=Math.max(3,cfg.step*.3),pTol=8;let msg='',hint='';cand=null;
+ if(h0==null){msg=`Tramo ${section}: apunta al centro del tramo (a ~2 m) y pulsa «Fijar centro»`}
+ else{
+  const rel=(p.h-h0+360)%360;
+  cfg.pitch.forEach((pt,l)=>{const k=Math.round(rel/cfg.step)%cfg.n;
+   if(!done[l][k]&&Math.abs(angdiff(rel,k*cfg.step))<aTol&&Math.abs(p.e-pt)<pTol)cand=[l,k]});
+  const L=done.findIndex(r=>r.includes(false));
+  if(L<0)msg='Tramo completo. Pulsa «Nuevo tramo» o «Terminar»';
+  else{
+   let bd=999;done[L].forEach((d,k)=>{if(!d){const df=angdiff(rel,k*cfg.step);if(Math.abs(df)<Math.abs(bd))bd=df}});
+   const dp=p.e-cfg.pitch[L];
+   msg=Math.abs(dp)>pTol?(dp>0?'↓ Inclina hacia abajo':'↑ Inclina hacia arriba'):
+       Math.abs(bd)>aTol?(bd>0?'← Muévete a la izquierda':'→ Muévete a la derecha'):'Quieto…';
+   hint=`Altura ${L+1}/${cfg.pitch.length} (inclinación ${cfg.pitch[L]}°) · giro ${Math.abs(bd).toFixed(0)}°`;
+  }
+ }
+ if(cand&&speed<12&&!busy){if(!okSince)okSince=t;if(t-okSince>350)capture(cand[0],cand[1],false)}else okSince=0;
+ $('msg').textContent=msg;
+ $('info').textContent=`Fotos: ${count} · Tramo ${section}${h0!=null?' · '+hint:''}`;
+ draw(p);requestAnimationFrame(loop)}
+
+function draw(p){
+ const d=devicePixelRatio||1,w=cv.width=innerWidth*d,h=cv.height=innerHeight*d;g.clearRect(0,0,w,h);
+ g.lineWidth=6*d;g.strokeStyle=cand?'#2ecc71':'#f1c40f';g.beginPath();g.arc(w/2,h/2,60*d,0,7);g.stroke();
+ if(h0==null)return;
+ const r0=Math.min(w,h)*.17,cx=w-r0-16*d,cy=r0+90*d,rel=(p.h-h0)*R;
+ cfg.pitch.forEach((_,l)=>{const r=r0*(1-.25*l);
+  for(let k=0;k<cfg.n;k++){const a=k*cfg.step*R;g.fillStyle=done[l][k]?'#2ecc71':'rgba(255,255,255,.35)';
+   g.beginPath();g.arc(cx+r*Math.sin(a),cy-r*Math.cos(a),(done[l][k]?4:3)*d,0,7);g.fill()}});
+ g.strokeStyle='#e74c3c';g.lineWidth=3*d;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+r0*Math.sin(rel),cy-r0*Math.cos(rel));g.stroke()}
+
+/* ---- Captura ---- */
+async function capture(l,k,manual){
+ if(busy)return;busy=true;
+ try{
+  let blob;if(ic){try{blob=await ic.takePhoto()}catch{}}
+  if(!blob){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+   blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95))}
+  const p=pose();count++;
+  const name=`S${section}_${manual?'MAN':'L'+(l+1)+'_'+String(k).padStart(2,'0')}_${String(count).padStart(4,'0')}`;
+  const meta={file:name+'.jpg',section,level:manual?null:l+1,slot:manual?null:k,manual,heading:+p.h.toFixed(1),pitch:+p.e.toFixed(1),
+   relHeading:h0==null?null:+((p.h-h0+360)%360).toFixed(1),alpha:raw?.alpha,beta:raw?.beta,gamma:raw?.gamma,time:new Date().toISOString()};
+  await put(name,{blob,meta});if(!manual)done[l][k]=true;
+  $('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opacity=0,120);navigator.vibrate?.(60);
+ }catch(e){count--;$('msg').textContent='Error de captura: '+e}
+ busy=false;okSince=0}
+
+/* ---- ZIP sin compresión (sin librerías) ---- */
+const crcT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return ~c>>>0};
+async function makeZip(files){
+ const enc=new TextEncoder(),parts=[],cd=[];let off=0;
+ for(const f of files){
+  const u=new Uint8Array(await f.blob.arrayBuffer()),nm=enc.encode(f.name),c=crc(u);
+  const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint32(14,c,true);
+  h.setUint32(18,u.length,true);h.setUint32(22,u.length,true);h.setUint16(26,nm.length,true);parts.push(h.buffer,nm,f.blob);
+  const e=new DataView(new ArrayBuffer(46));e.setUint32(0,0x02014b50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);
+  e.setUint32(16,c,true);e.setUint32(20,u.length,true);e.setUint32(24,u.length,true);e.setUint16(28,nm.length,true);e.setUint32(42,off,true);
+  cd.push(e.buffer,nm);off+=30+nm.length+u.length}
+ const cs=cd.reduce((s,x)=>s+x.byteLength,0),en=new DataView(new ArrayBuffer(22));
+ en.setUint32(0,0x06054b50,true);en.setUint16(8,files.length,true);en.setUint16(10,files.length,true);en.setUint32(12,cs,true);en.setUint32(16,off,true);
+ return new Blob([...parts,...cd,en.buffer],{type:'application/zip'})}
+async function finish(){
+ const a=await all();if(!a.length){alert('No hay fotos');return}
+ const files=[];for(const[k,x]of a){files.push({name:k+'.jpg',blob:x.blob},{name:k+'.json',blob:new Blob([JSON.stringify(x.meta,null,1)])})}
+ const z=await makeZip(files),l=document.createElement('a');
+ l.href=URL.createObjectURL(z);l.download='photoscan_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.zip';l.click()}
+</script></body></html>
