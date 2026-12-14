@@ -25,9 +25,11 @@ button.sec{background:#444}button.red{background:#c0392b}
 <p>Captura guiada para fotogrametría de tuberías. Móvil en horizontal.</p>
 <label><input type="radio" name="mode" value="sensor" checked> <b>Modo sensores</b> (cualquier móvil, fotos a máxima resolución)</label>
 <label><input type="radio" name="mode" value="ar" id="rar" disabled> <b>Modo ARCore</b> (guía en realidad aumentada, imagen de menor resolución) <br><small id="arst">Comprobando…</small></label>
+<label>Qué vas a escanear <select id="obj"><option value="pipe">Tubería / objeto alargado</option><option value="small">Objeto pequeño o mediano (caja, silla, pieza…)</option></select></label>
 <label>Alturas por anillo <select id="lv"><option value="3">3</option><option value="2">2</option></select></label>
 <label>Paso angular (modo sensores) <select id="stp"><option value="15">15°</option><option value="20">20°</option><option value="12">12°</option></select></label>
 <label>Longitud de la tubería (m) <input id="len" type="number" value="5" min="0.5" max="12" step="0.5" style="width:70px"></label>
+<label>Distancia a la tubería en modo AR (m) <input id="dst" type="number" value="2" min="1" max="4" step="0.5" style="width:70px"></label>
 <button id="go">Empezar</button><p id="old"></p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -70,10 +72,11 @@ function shot(){$('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opac
  $('arst').textContent=ok?'ARCore disponible en este móvil ✓':'No disponible aquí (hace falta Chrome + «Servicios de Google Play para AR» y un móvil compatible)';
  $('rar').disabled=!ok})();
 
+$('obj').onchange=()=>{const sm=$('obj').value==='small';$('dst').value=sm?1:2;$('len').disabled=sm};
 $('go').onclick=async()=>{
  mode=document.querySelector('input[name=mode]:checked').value;SESSION='scan_'+new Date().toISOString().slice(0,19).replace(/[-:T]/g,'').replace(/^(\d{8})(\d{6})$/,'$1_$2');
  const levels=+$('lv').value,step=+$('stp').value,len=+$('len').value;
- cfg={levels,step,n:Math.round(360/step),pitch:PITCH[levels],len};nsec=Math.max(1,Math.ceil(len/2.5));
+ cfg={levels,step,n:Math.round(360/step),pitch:PITCH[levels],len,dst:+$('dst').value||2,small:$('obj').value==='small'};nsec=cfg.small?1:Math.max(1,Math.ceil(len/2.5));
  try{if(!db)db=await openDB();try{await navigator.wakeLock.request('screen')}catch{}
   $('start').hidden=true;
   if(mode==='ar')await startAR();else await startSensor();
@@ -101,7 +104,7 @@ function loop(t){
  if(dt>0){const d=Math.min(1,sf[0]*last[0]+sf[1]*last[1]+sf[2]*last[2]);speed=Math.acos(d)/R/dt;last=sf.slice()}
  const p=pose(),aTol=Math.max(5,cfg.step*.4),pTol=12;let msg='',hint='';cand=null;tgt=null;
  if(innerHeight>innerWidth)msg='Gira el móvil a horizontal';
- else if(h0==null)msg=`Tramo ${section}/${nsec}: ponte a ~2 m del centro del tramo, apúntalo y pulsa «Fijar centro»`;
+ else if(h0==null)msg=`Tramo ${section}/${nsec}: colócate a una distancia donde veas bien el objeto, apunta a su centro y pulsa «Fijar centro»`;
  else{const rel=(p.h-h0+360)%360;
   cfg.pitch.forEach((pt,l)=>{const k=Math.round(rel/cfg.step)%cfg.n;if(!done[l][k]&&Math.abs(angdiff(rel,k*cfg.step))<aTol&&Math.abs(p.e-pt)<pTol)cand=[l,k]});
   const L=done.findIndex(r=>r.includes(false));
@@ -144,21 +147,24 @@ async function startAR(){
  const rm=new THREE.MeshBasicMaterial({color:0xff9900});reticle=new THREE.Group();reticle.userData.rm=rm;reticle.add(new THREE.Mesh(new THREE.RingGeometry(.07,.1,24).rotateX(-Math.PI/2),rm),new THREE.Mesh(new THREE.SphereGeometry(.05,12,8),rm));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
  markG=new THREE.Group();scene.add(markG);
  guide=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xffe600}));guide.frustumCulled=false;guide.visible=false;scene.add(guide);
- curMesh=new THREE.Mesh(new THREE.SphereGeometry(.25,24,16),new THREE.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.3}));curMesh.visible=false;scene.add(curMesh);
+ curMesh=new THREE.Mesh(new THREE.SphereGeometry(.35,24,16),new THREE.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.3}));curMesh.visible=false;scene.add(curMesh);
  curCone=new THREE.Mesh(new THREE.ConeGeometry(.07,.3,16),new THREE.MeshBasicMaterial({color:0xffe600}));curCone.visible=false;scene.add(curCone);
  sess=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay','camera-access'],domOverlay:{root:$('ui')}});
  ren.xr.setReferenceSpaceType('local');await ren.xr.setSession(sess);
  hitSrc=await sess.requestHitTestSource({space:await sess.requestReferenceSpace('viewer')});
  sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null});
- $('fix').textContent='Marcar extremo A';phase=0;
+ $('fix').textContent=cfg.small?'Marcar centro del objeto':'Marcar extremo A';phase=0;
  $('fix').onclick=()=>{if(!lastHit)return;
-  if(phase===0){A=lastHit.clone();phase=1;$('fix').textContent='Marcar extremo B'}
-  else if(phase===1){buildPlan(A,lastHit.clone());phase=2;$('fix').style.display='none';reticle.visible=false}};
+  if(phase===0){A=lastHit.clone();addLabel(cfg.small?'●':'A',A);if(cfg.small){const Bp=A.clone();Bp.x+=.001;buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false;return}phase=1;$('fix').textContent='Marcar extremo B'}
+  else if(phase===1){const Bp=lastHit.clone();addLabel('B',Bp);buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false}};
  $('man').onclick=()=>{wantMan=true};
  ren.setAnimationLoop(arFrame)}
 
+function addLabel(t,pos){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle='#ff9900';x.beginPath();x.arc(64,64,60,0,7);x.fill();x.fillStyle='#000';x.font='bold 84px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(t,64,70);
+ const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));sp.scale.set(.25,.25,1);sp.position.copy(pos).add(new V3(0,.35,0));markG.add(sp);
+ const pole=new THREE.Mesh(new THREE.CylinderGeometry(.01,.01,.35,6),new THREE.MeshBasicMaterial({color:0xff9900}));pole.position.copy(pos).add(new V3(0,.17,0));markG.add(pole)}
 function buildPlan(a,b){const up=new V3(0,1,0),ax=b.clone().sub(a);ax.y=0;const len=ax.length(),u=ax.clone().normalize(),n=u.clone().cross(up).normalize();
- const LV=cfg.levels==3?[[2.2,0],[1.9,1],[1.3,1.8]]:[[2.2,.2],[1.5,1.6]],cols=[0x5dade2,0xaf7ac5,0xf0b27a];stations=[];lineLs=[];
+ const D=cfg.dst,K=D/2,LV=cfg.levels==3?[[D,0],[D*.85,K],[D*.6,K*1.8]]:[[D,.2*K],[D*.7,1.6*K]],cols=[0x5dade2,0xaf7ac5,0xf0b27a];stations=[];lineLs=[];
  LV.forEach(([r,hh],li)=>{const dist=Math.hypot(r,hh),step=2*dist*Math.tan(32.5*R)*.25,per=2*len+2*Math.PI*r,N=Math.max(8,Math.ceil(per/step)),pts=[];
   for(let k=0;k<N;k++){const s=per*k/N,hf=Math.PI*r;let ap,off;
    if(s<len){ap=a.clone().addScaledVector(u,s);off=n.clone().multiplyScalar(r)}
@@ -168,30 +174,32 @@ function buildPlan(a,b){const up=new V3(0,1,0),ax=b.clone().sub(a);ax.y=0;const 
    const pos=ap.clone().add(off);pos.y+=hh;const m=new THREE.Mesh(new THREE.OctahedronGeometry(.045),new THREE.MeshBasicMaterial({color:cols[li]}));m.position.copy(pos);markG.add(m);
    stations.push({pos,fwd:ap.clone().sub(pos).normalize(),mesh:m,level:li,slot:k});pts.push(pos)}
   const ln=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:cols[li]}));markG.add(ln);lineLs.push(ln)});
- cur=0}
+ const cyl=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,a.distanceTo(b),12),new THREE.MeshBasicMaterial({color:0xff9900,transparent:true,opacity:.6}));
+ cyl.position.copy(a).add(b).multiplyScalar(.5);cyl.quaternion.setFromUnitVectors(new V3(0,1,0),b.clone().sub(a).normalize());markG.add(cyl);cur=0}
 
 function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),vp=frame.getViewerPose(rs);if(!vp)return;
  const view=vp.views[0],tr=view.transform,P=new V3(tr.position.x,tr.position.y,tr.position.z),Q=new THREE.Quaternion(tr.orientation.x,tr.orientation.y,tr.orientation.z,tr.orientation.w),F=new V3(0,0,-1).applyQuaternion(Q);
  const dt=(t-lt)/1000;lt=t;if(dt>0){speed=F.angleTo(lastF)/R/dt;lastF.copy(F)}
  if(phase<2){const h=frame.getHitTestResults(hitSrc);let surf=false;
   if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z);surf=true}
-  else{lastHit=P.clone().addScaledVector(F,1.5);reticle.matrix.compose(lastHit,new THREE.Quaternion(),new V3(1,1,1))}
+  else{lastHit=P.clone().addScaledVector(F,cfg.dst*.75);reticle.matrix.compose(lastHit,new THREE.Quaternion(),new V3(1,1,1))}
   reticle.visible=true;reticle.userData.rm.color.set(surf?0x00ff88:0xff9900);
-  $('msg').textContent=phase===0?'Apunta al EXTREMO A de la tubería y pulsa Marcar':'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?'Superficie detectada ✓ (punto verde)':'Sin superficie: se marca un punto 1,5 m delante (punto naranja). Ponte a ~1,5 m del extremo';
+  $('msg').textContent=phase===0?(cfg.small?'Apunta al CENTRO del objeto y pulsa Marcar':'Apunta al EXTREMO A de la tubería y pulsa Marcar'):'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?'Superficie detectada ✓ (punto verde)':`Sin superficie: se marca un punto ${(cfg.dst*.75).toFixed(1)} m delante (punto naranja). Ponte a esa distancia del objeto`;
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
  const s=stations[cur];if(!s){$('msg').textContent='¡Recorrido completo!';guide.visible=curMesh.visible=curCone.visible=false;$('arrow').style.display='none';
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
  lineLs.forEach((l,i)=>l.material.opacity=i===s.level?1:.25);lineLs.forEach(l=>l.material.transparent=true);
  curMesh.visible=curCone.visible=guide.visible=true;curMesh.position.copy(s.pos);curCone.position.copy(s.pos);curCone.quaternion.setFromUnitVectors(new V3(0,1,0),s.fwd);
- const d=s.pos.clone().sub(P),dist=d.length(),ang=F.angleTo(s.fwd)/R,inPos=dist<.25,ok=inPos&&ang<10;
+ const d=s.pos.clone().sub(P),dist=d.length(),ang=F.angleTo(s.fwd)/R,TP=Math.max(.12,.175*cfg.dst),inPos=dist<TP,ok=inPos&&ang<15;
  const a0=P.clone().addScaledVector(F,.6);a0.y-=.2;guide.geometry.setFromPoints([a0,s.pos]);
- curMesh.material.color.set(ok?0x2ecc71:0xffe600);curCone.material.color.set(ok?0x2ecc71:0xffe600);
+ curMesh.scale.setScalar(TP/.35);curMesh.material.color.set(ok?0x2ecc71:0xffe600);curCone.material.color.set(ok?0x2ecc71:0xffe600);
  const loc=d.clone().applyQuaternion(Q.clone().invert()),on=loc.z<0&&Math.abs(loc.x/-loc.z)<.6&&Math.abs(loc.y/-loc.z)<.4,ar=$('arrow');
  ar.style.display=on?'none':'block';ar.style.transform=`rotate(${Math.atan2(-loc.y,loc.x)/R}deg)`;
- $('msg').textContent=!inPos?`Ve al punto amarillo · ${dist.toFixed(1)} m`:ang>10?`Orienta el móvil hacia la tubería (${ang.toFixed(0)}°)`:'Quieto…';
- $('info').textContent=`Fotos: ${count} · Punto ${cur+1}/${stations.length} · Altura ${s.level+1}`;
+ const side=loc.z>0?'detrás de ti':(loc.x>0?'a tu derecha':'a tu izquierda');
+ $('msg').textContent=!inPos?`Ve a la esfera amarilla (${side}) · ${dist.toFixed(1)} m`:ang>15?`Gira el móvil hacia la tubería (${ang.toFixed(0)}° de más)`:'¡Quieto! Haciendo foto…';
+ $('info').textContent=`Fotos: ${count} · Punto ${cur+1}/${stations.length} · Posición ${dist.toFixed(2)} m ${inPos?'✓':'✗(<'+TP.toFixed(2)+')'} · Orientación ${ang.toFixed(0)}° ${ang<15?'✓':'✗(<15)'}`;
  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}
- else if(ok&&speed<10&&!busy){if(!okSince)okSince=t;if(t-okSince>300){okSince=0;if(grabAR(frame,view,P,Q,s)){s.mesh.material.color.set(0x2ecc71);s.mesh.scale.setScalar(1.8);cur++}}}else okSince=0}
+ else if(ok&&speed<15&&!busy){if(!okSince)okSince=t;if(t-okSince>250){okSince=0;if(grabAR(frame,view,P,Q,s)){s.mesh.material.color.set(0x2ecc71);s.mesh.scale.setScalar(1.8);cur++}}}else okSince=0}
 
 function grabAR(frame,view,P,Q,s){if(!view.camera){if(!noCam){noCam=true;alert('Este navegador no da imagen de cámara dentro de AR: no se pueden guardar fotos en este modo. Usa el modo sensores.')}return false}
  try{const gl=ren.getContext(),b=new XRWebGLBinding(sess,gl),tex=b.getCameraImage(view.camera),w=view.camera.width,h=view.camera.height;
