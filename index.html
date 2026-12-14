@@ -18,9 +18,9 @@ button.sec{background:#444}button.red{background:#c0392b}
 #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 </style></head><body>
 <video id="v" playsinline muted autoplay></video><canvas id="c"></canvas><canvas id="glc" style="display:none"></canvas><div id="flash"></div>
-<div id="ui"><div><div id="msg"></div><div id="info"></div></div><div id="arrow">➤</div>
+<div id="ui"><div><div id="msg"></div><div id="info"></div><div id="up" style="text-align:center;font-size:13px;text-shadow:0 0 4px #000"></div></div><div id="arrow">➤</div>
 <div class="bar"><button id="fix">Fijar centro</button><button id="man" class="sec">Foto manual</button>
-<button id="sec" class="sec">Siguiente tramo</button><button id="end" class="red">Terminar y descargar</button></div></div>
+<button id="sec" class="sec">Siguiente tramo</button><button id="end" class="red">Terminar</button></div></div>
 <div id="start"><h2>PhotoScan Web</h2>
 <p>Captura guiada para fotogrametría de tuberías. Móvil en horizontal.</p>
 <label><input type="radio" name="mode" value="sensor" checked> <b>Modo sensores</b> (cualquier móvil, fotos a máxima resolución)</label>
@@ -38,9 +38,18 @@ let mode,cfg,ic,db,raw,h0=null,section=1,nsec=1,done=[],busy=false,okSince=0,cou
 /* ---- almacenamiento y ZIP (compartido) ---- */
 const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open('photoscan',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const st=m=>db.transaction('p',m).objectStore('p');
-const put=(k,x)=>new Promise((res,rej)=>{const q=st('readwrite').put(x,k);q.onsuccess=res;q.onerror=()=>rej(q.error)});
+const put=(k,x)=>new Promise((res,rej)=>{const q=st('readwrite').put(x,k);q.onsuccess=()=>{res();pump()};q.onerror=()=>rej(q.error)});
 const all=()=>new Promise(res=>{const o=[],q=st('readonly').openCursor();q.onsuccess=()=>{const c=q.result;if(c){o.push([c.key,c.value]);c.continue()}else res(o)}});
 const wipe=()=>new Promise(res=>{const q=st('readwrite').clear();q.onsuccess=res});
+const UPLOAD_URL='upload.php',TOKEN='';let SESSION='scan',pumping=false,sent=0;
+const del=k=>new Promise(res=>{const q=st('readwrite').delete(k);q.onsuccess=res});
+async function pump(){if(pumping)return;pumping=true;
+ try{for(const[k,x]of await all()){const fd=new FormData();fd.append('session',SESSION);fd.append('token',TOKEN);fd.append('name',k);fd.append('photo',x.blob,k+'.jpg');fd.append('meta',JSON.stringify(x.meta));
+  const r=await fetch(UPLOAD_URL,{method:'POST',body:fd});const j=await r.json();if(!j.ok)throw j.error;await del(k);sent++}
+  $('up').dataset.err=''}catch(e){$('up').dataset.err=String(e)}
+ pumping=false;upd()}
+async function upd(){const n=(await all()).length,e=$('up').dataset.err;$('up').textContent=`⬆ Subidas ${sent} · Pendientes ${n}`+(e&&n?' ⚠ '+e:'')}
+setInterval(()=>{if(db)pump()},5000);
 const crcT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
 const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return ~c>>>0};
 async function makeZip(files){const enc=new TextEncoder(),parts=[],cd=[];let off=0;
@@ -62,14 +71,15 @@ function shot(){$('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opac
  $('rar').disabled=!ok})();
 
 $('go').onclick=async()=>{
- mode=document.querySelector('input[name=mode]:checked').value;
+ mode=document.querySelector('input[name=mode]:checked').value;SESSION='scan_'+new Date().toISOString().slice(0,19).replace(/[-:T]/g,'').replace(/^(\d{8})(\d{6})$/,'$1_$2');
  const levels=+$('lv').value,step=+$('stp').value,len=+$('len').value;
  cfg={levels,step,n:Math.round(360/step),pitch:PITCH[levels],len};nsec=Math.max(1,Math.ceil(len/2.5));
  try{if(!db)db=await openDB();try{await navigator.wakeLock.request('screen')}catch{}
   $('start').hidden=true;
   if(mode==='ar')await startAR();else await startSensor();
  }catch(e){$('start').hidden=false;alert('Error: '+e)}};
-$('end').onclick=async()=>{if(sess)await sess.end();finish()};
+$('end').onclick=async()=>{if(sess)await sess.end();await pump();const n=(await all()).length;
+ if(!n)alert('Todas las fotos están subidas al servidor ✓');else if(confirm(n+' fotos pendientes de subir. ¿Descargarlas como ZIP?'))finish()};
 
 /* ================= MODO SENSORES ================= */
 async function startSensor(){
@@ -89,7 +99,7 @@ const pose=()=>({h:(Math.atan2(sf[0],sf[1])/R+360)%360,e:Math.asin(Math.max(-1,M
 function loop(t){
  const dt=(t-lt)/1000;lt=t;
  if(dt>0){const d=Math.min(1,sf[0]*last[0]+sf[1]*last[1]+sf[2]*last[2]);speed=Math.acos(d)/R/dt;last=sf.slice()}
- const p=pose(),aTol=Math.max(3,cfg.step*.3),pTol=8;let msg='',hint='';cand=null;tgt=null;
+ const p=pose(),aTol=Math.max(5,cfg.step*.4),pTol=12;let msg='',hint='';cand=null;tgt=null;
  if(innerHeight>innerWidth)msg='Gira el móvil a horizontal';
  else if(h0==null)msg=`Tramo ${section}/${nsec}: ponte a ~2 m del centro del tramo, apúntalo y pulsa «Fijar centro»`;
  else{const rel=(p.h-h0+360)%360;
@@ -100,8 +110,8 @@ function loop(t){
    const dp=p.e-cfg.pitch[L];tgt={dx:-bd,dy:cfg.pitch[L]-p.e};
    msg=Math.abs(dp)>pTol?(dp>0?'↓ Inclina hacia abajo':'↑ Inclina hacia arriba'):Math.abs(bd)>aTol?(bd>0?'← Camina hacia tu izquierda':'→ Camina hacia tu derecha'):'Quieto…';
    hint=` · altura ${L+1}/${cfg.pitch.length}`}}
- if(cand&&speed<12&&!busy){if(!okSince)okSince=t;if(t-okSince>350)capture(cand[0],cand[1],false)}else okSince=0;
- $('msg').textContent=msg;$('info').textContent=`Fotos: ${count} · Tramo ${section}/${nsec}${hint}`;draw(p);requestAnimationFrame(loop)}
+ if(cand&&speed<20&&!busy){if(!okSince)okSince=t;if(t-okSince>250)capture(cand[0],cand[1],false)}else okSince=0;
+ $('msg').textContent=msg;$('info').textContent=`Fotos: ${count} · Tramo ${section}/${nsec}${hint} · Rumbo ${p.h.toFixed(0)}° Incl ${p.e.toFixed(0)}°`;draw(p);requestAnimationFrame(loop)}
 
 function arrowHead(x,y,ang,s){g.beginPath();g.moveTo(x+s*Math.cos(ang),y+s*Math.sin(ang));g.lineTo(x+s*Math.cos(ang+2.5),y+s*Math.sin(ang+2.5));g.lineTo(x+s*Math.cos(ang-2.5),y+s*Math.sin(ang-2.5));g.closePath();g.fill()}
 function draw(p){const d=devicePixelRatio||1,w=cv.width=innerWidth*d,h=cv.height=innerHeight*d;g.clearRect(0,0,w,h);
@@ -128,10 +138,10 @@ async function capture(l,k,manual){if(busy)return;busy=true;
 let ren,scene,sess,hitSrc,reticle,markG,guide,curMesh,curCone,stations=[],cur=0,phase=0,A,lastF=new THREE.Vector3(),wantMan=false,lineLs=[],lastHit=null,noCam=false;
 const V3=THREE.Vector3;
 async function startAR(){
- $('arrow').style.display='none';v.style.display=cv.style.display='none';$('sec').style.display='none';
+ $('arrow').style.display='none';v.style.display=cv.style.display='none';$('glc').style.display='block';document.querySelector('.bar').addEventListener('beforexrselect',e=>e.preventDefault());$('sec').style.display='none';
  ren=new THREE.WebGLRenderer({canvas:$('glc'),alpha:true,antialias:true});ren.xr.enabled=true;
  scene=new THREE.Scene();
- reticle=new THREE.Mesh(new THREE.RingGeometry(.07,.1,24).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0x00ff88}));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+ const rm=new THREE.MeshBasicMaterial({color:0xff9900});reticle=new THREE.Group();reticle.userData.rm=rm;reticle.add(new THREE.Mesh(new THREE.RingGeometry(.07,.1,24).rotateX(-Math.PI/2),rm),new THREE.Mesh(new THREE.SphereGeometry(.05,12,8),rm));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
  markG=new THREE.Group();scene.add(markG);
  guide=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xffe600}));guide.frustumCulled=false;guide.visible=false;scene.add(guide);
  curMesh=new THREE.Mesh(new THREE.SphereGeometry(.25,24,16),new THREE.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.3}));curMesh.visible=false;scene.add(curMesh);
@@ -141,7 +151,7 @@ async function startAR(){
  hitSrc=await sess.requestHitTestSource({space:await sess.requestReferenceSpace('viewer')});
  sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null});
  $('fix').textContent='Marcar extremo A';phase=0;
- $('fix').onclick=()=>{if(!lastHit){$('msg').textContent='Apunta a la tubería hasta ver el aro verde';return}
+ $('fix').onclick=()=>{if(!lastHit)return;
   if(phase===0){A=lastHit.clone();phase=1;$('fix').textContent='Marcar extremo B'}
   else if(phase===1){buildPlan(A,lastHit.clone());phase=2;$('fix').style.display='none';reticle.visible=false}};
  $('man').onclick=()=>{wantMan=true};
@@ -163,8 +173,11 @@ function buildPlan(a,b){const up=new V3(0,1,0),ax=b.clone().sub(a);ax.y=0;const 
 function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),vp=frame.getViewerPose(rs);if(!vp)return;
  const view=vp.views[0],tr=view.transform,P=new V3(tr.position.x,tr.position.y,tr.position.z),Q=new THREE.Quaternion(tr.orientation.x,tr.orientation.y,tr.orientation.z,tr.orientation.w),F=new V3(0,0,-1).applyQuaternion(Q);
  const dt=(t-lt)/1000;lt=t;if(dt>0){speed=F.angleTo(lastF)/R/dt;lastF.copy(F)}
- if(phase<2){const h=frame.getHitTestResults(hitSrc);if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);reticle.visible=true;lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z)}else{reticle.visible=false;lastHit=null}
-  $('msg').textContent=phase===0?'Apunta el aro verde al EXTREMO A de la tubería y pulsa Marcar':'Ahora al EXTREMO B';$('info').textContent='Mueve el móvil despacio para que detecte la superficie';
+ if(phase<2){const h=frame.getHitTestResults(hitSrc);let surf=false;
+  if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z);surf=true}
+  else{lastHit=P.clone().addScaledVector(F,1.5);reticle.matrix.compose(lastHit,new THREE.Quaternion(),new V3(1,1,1))}
+  reticle.visible=true;reticle.userData.rm.color.set(surf?0x00ff88:0xff9900);
+  $('msg').textContent=phase===0?'Apunta al EXTREMO A de la tubería y pulsa Marcar':'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?'Superficie detectada ✓ (punto verde)':'Sin superficie: se marca un punto 1,5 m delante (punto naranja). Ponte a ~1,5 m del extremo';
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
  const s=stations[cur];if(!s){$('msg').textContent='¡Recorrido completo!';guide.visible=curMesh.visible=curCone.visible=false;$('arrow').style.display='none';
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
