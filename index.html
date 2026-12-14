@@ -29,7 +29,7 @@ button.sec{background:#444}button.red{background:#c0392b}
 <label>Alturas por anillo <select id="lv"><option value="3">3</option><option value="2">2</option></select></label>
 <label>Paso angular (modo sensores) <select id="stp"><option value="15">15°</option><option value="20">20°</option><option value="12">12°</option></select></label>
 <label>Longitud de la tubería (m) <input id="len" type="number" value="5" min="0.5" max="12" step="0.5" style="width:70px"></label>
-<label>Distancia a la tubería en modo AR (m) <input id="dst" type="number" value="2" min="1" max="4" step="0.5" style="width:70px"></label>
+<label>Distancia por defecto en AR (m), si no detecta superficie <input id="dst" type="number" value="2" min="1" max="4" step="0.5" style="width:70px"></label>
 <button id="go">Empezar</button><p id="old"></p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -138,7 +138,7 @@ async function capture(l,k,manual){if(busy)return;busy=true;
  busy=false;okSince=0}
 
 /* ================= MODO ARCORE (WebXR) ================= */
-let ren,scene,sess,hitSrc,reticle,markG,guide,curMesh,curCone,stations=[],cur=0,phase=0,A,lastF=new THREE.Vector3(),wantMan=false,lineLs=[],lastHit=null,noCam=false;
+let ren,scene,sess,hitSrc,reticle,markG,guide,curMesh,curCone,stations=[],cur=0,phase=0,A,lastF=new THREE.Vector3(),wantMan=false,lineLs=[],lastHit=null,noCam=false,lastSurf=false,lastDist=0;
 const V3=THREE.Vector3;
 async function startAR(){
  $('arrow').style.display='none';v.style.display=cv.style.display='none';$('glc').style.display='block';document.querySelector('.bar').addEventListener('beforexrselect',e=>e.preventDefault());$('sec').style.display='none';
@@ -153,9 +153,9 @@ async function startAR(){
  ren.xr.setReferenceSpaceType('local');await ren.xr.setSession(sess);
  hitSrc=await sess.requestHitTestSource({space:await sess.requestReferenceSpace('viewer')});
  sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null});
- $('fix').textContent=cfg.small?'Marcar centro del objeto':'Marcar extremo A';phase=0;
+ $('fix').textContent=cfg.small?'Fijar centro y distancia':'Marcar extremo A';phase=0;
  $('fix').onclick=()=>{if(!lastHit)return;
-  if(phase===0){A=lastHit.clone();addLabel(cfg.small?'●':'A',A);if(cfg.small){const Bp=A.clone();Bp.x+=.001;buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false;return}phase=1;$('fix').textContent='Marcar extremo B'}
+  if(phase===0){A=lastHit.clone();if(lastSurf)cfg.dst=Math.min(4,Math.max(.4,lastDist));if(cfg.small)A.addScaledVector(lastF,cfg.dst*.15);addLabel(cfg.small?'●':'A',A);if(cfg.small){const Bp=A.clone();Bp.x+=.001;buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false;return}phase=1;$('fix').textContent='Marcar extremo B'}
   else if(phase===1){const Bp=lastHit.clone();addLabel('B',Bp);buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false}};
  $('man').onclick=()=>{wantMan=true};
  ren.setAnimationLoop(arFrame)}
@@ -183,8 +183,8 @@ function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),v
  if(phase<2){const h=frame.getHitTestResults(hitSrc);let surf=false;
   if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z);surf=true}
   else{lastHit=P.clone().addScaledVector(F,cfg.dst*.75);reticle.matrix.compose(lastHit,new THREE.Quaternion(),new V3(1,1,1))}
-  reticle.visible=true;reticle.userData.rm.color.set(surf?0x00ff88:0xff9900);
-  $('msg').textContent=phase===0?(cfg.small?'Apunta al CENTRO del objeto y pulsa Marcar':'Apunta al EXTREMO A de la tubería y pulsa Marcar'):'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?'Superficie detectada ✓ (punto verde)':`Sin superficie: se marca un punto ${(cfg.dst*.75).toFixed(1)} m delante (punto naranja). Ponte a esa distancia del objeto`;
+  lastSurf=surf;lastDist=P.distanceTo(lastHit);const sc=Math.max(1,lastDist*1.5);reticle.matrix.scale(new V3(sc,sc,sc));reticle.visible=true;reticle.userData.rm.color.set(surf?0x00ff88:0xff9900);
+  $('msg').textContent=phase===0?(cfg.small?'Apunta al objeto: el aro se pega a su superficie. Ponte a la distancia de trabajo y pulsa «Fijar»':'Apunta al EXTREMO A de la tubería y pulsa Marcar'):'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?`Superficie detectada ✓ · distancia ${lastDist.toFixed(2)} m (será la distancia de los anillos)`:`Sin superficie: se marca un punto ${(cfg.dst*.75).toFixed(1)} m delante (punto naranja). Ponte a esa distancia del objeto`;
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
  const s=stations[cur];if(!s){$('msg').textContent='¡Recorrido completo!';guide.visible=curMesh.visible=curCone.visible=false;$('arrow').style.display='none';
   if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
@@ -197,7 +197,7 @@ function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),v
  ar.style.display=on?'none':'block';ar.style.transform=`rotate(${Math.atan2(-loc.y,loc.x)/R}deg)`;
  const side=loc.z>0?'detrás de ti':(loc.x>0?'a tu derecha':'a tu izquierda');
  $('msg').textContent=!inPos?`Ve a la esfera amarilla (${side}) · ${dist.toFixed(1)} m`:ang>15?`Gira el móvil hacia la tubería (${ang.toFixed(0)}° de más)`:'¡Quieto! Haciendo foto…';
- $('info').textContent=`Fotos: ${count} · Punto ${cur+1}/${stations.length} · Posición ${dist.toFixed(2)} m ${inPos?'✓':'✗(<'+TP.toFixed(2)+')'} · Orientación ${ang.toFixed(0)}° ${ang<15?'✓':'✗(<15)'}`;
+ $('info').textContent=`Fotos: ${count} · Anillo a ${cfg.dst.toFixed(1)} m · Punto ${cur+1}/${stations.length} · Posición ${dist.toFixed(2)} m ${inPos?'✓':'✗(<'+TP.toFixed(2)+')'} · Orientación ${ang.toFixed(0)}° ${ang<15?'✓':'✗(<15)'}`;
  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}
  else if(ok&&speed<15&&!busy){if(!okSince)okSince=t;if(t-okSince>250){okSince=0;if(grabAR(frame,view,P,Q,s)){s.mesh.material.color.set(0x2ecc71);s.mesh.scale.setScalar(1.8);cur++}}}else okSince=0}
 
