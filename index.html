@@ -7,142 +7,185 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
 canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top) 10px calc(10px + env(safe-area-inset-bottom))}
-.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;position:relative;z-index:2}
 button{font:inherit;padding:12px 16px;border:0;border-radius:10px;background:#1d6fe8;color:#fff}
 button.sec{background:#444}button.red{background:#c0392b}
-#msg{text-align:center;font-size:20px;text-shadow:0 0 5px #000,0 0 5px #000;padding-top:8px}
+#msg{text-align:center;font-size:22px;font-weight:600;text-shadow:0 0 5px #000,0 0 5px #000;padding-top:8px}
 #info{text-align:center;font-size:15px;text-shadow:0 0 5px #000}
+#arrow{position:fixed;left:50%;top:50%;margin:-60px 0 0 -60px;width:120px;height:120px;font-size:110px;line-height:120px;text-align:center;color:#ffe600;text-shadow:0 0 8px #000;display:none;pointer-events:none}
 #start{position:fixed;inset:0;background:#111;padding:24px;overflow:auto;z-index:5}
-#start label{display:block;margin:14px 0}select{font:inherit;padding:6px}
+#start label{display:block;margin:12px 0}select,input{font:inherit;padding:6px}
 #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 </style></head><body>
-<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas><div id="flash"></div>
-<div id="ui"><div><div id="msg"></div><div id="info"></div></div>
+<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas><canvas id="glc" style="display:none"></canvas><div id="flash"></div>
+<div id="ui"><div><div id="msg"></div><div id="info"></div></div><div id="arrow">➤</div>
 <div class="bar"><button id="fix">Fijar centro</button><button id="man" class="sec">Foto manual</button>
-<button id="sec" class="sec">Nuevo tramo</button><button id="end" class="red">Terminar y descargar</button></div></div>
+<button id="sec" class="sec">Siguiente tramo</button><button id="end" class="red">Terminar y descargar</button></div></div>
 <div id="start"><h2>PhotoScan Web</h2>
-<p>Captura guiada para fotogrametría de tuberías. Pon el móvil en horizontal.</p>
+<p>Captura guiada para fotogrametría de tuberías. Móvil en horizontal.</p>
+<label><input type="radio" name="mode" value="sensor" checked> <b>Modo sensores</b> (cualquier móvil, fotos a máxima resolución)</label>
+<label><input type="radio" name="mode" value="ar" id="rar" disabled> <b>Modo ARCore</b> (guía en realidad aumentada, imagen de menor resolución) <br><small id="arst">Comprobando…</small></label>
 <label>Alturas por anillo <select id="lv"><option value="3">3</option><option value="2">2</option></select></label>
-<label>Paso angular <select id="st"><option value="15">15° (24 fotos/anillo)</option><option value="20">20° (18 fotos/anillo)</option><option value="12">12° (30 fotos/anillo)</option></select></label>
-<button id="go">Empezar</button>
-<p id="old"></p></div>
+<label>Paso angular (modo sensores) <select id="stp"><option value="15">15°</option><option value="20">20°</option><option value="12">12°</option></select></label>
+<label>Longitud de la tubería (m) <input id="len" type="number" value="5" min="0.5" max="12" step="0.5" style="width:70px"></label>
+<button id="go">Empezar</button><p id="old"></p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-const $=id=>document.getElementById(id), v=$('v'), cv=$('c'), g=cv.getContext('2d');
-const PITCH={3:[0,-25,-50],2:[-8,-40]};
-let cfg,track,ic,db,raw,h0=null,section=1,done=[],busy=false,okSince=0,count=0,lt=0,speed=0,cand=null;
-let sf=[0,1,0],last=[0,1,0];
-const R=Math.PI/180, angdiff=(a,b)=>((a-b+540)%360)-180;
+const $=id=>document.getElementById(id),v=$('v'),cv=$('c'),g=cv.getContext('2d'),R=Math.PI/180;
+const PITCH={3:[0,-25,-50],2:[-8,-40]},angdiff=(a,b)=>((a-b+540)%360)-180;
+let mode,cfg,ic,db,raw,h0=null,section=1,nsec=1,done=[],busy=false,okSince=0,count=0,lt=0,speed=0,cand=null,tgt=null,sf=[0,1,0],last=[0,1,0];
 
-/* ---- IndexedDB: las fotos se guardan en el móvil para no perderlas ---- */
+/* ---- almacenamiento y ZIP (compartido) ---- */
 const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open('photoscan',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const st=m=>db.transaction('p',m).objectStore('p');
 const put=(k,x)=>new Promise((res,rej)=>{const q=st('readwrite').put(x,k);q.onsuccess=res;q.onerror=()=>rej(q.error)});
 const all=()=>new Promise(res=>{const o=[],q=st('readonly').openCursor();q.onsuccess=()=>{const c=q.result;if(c){o.push([c.key,c.value]);c.continue()}else res(o)}});
 const wipe=()=>new Promise(res=>{const q=st('readwrite').clear();q.onsuccess=res});
+const crcT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return ~c>>>0};
+async function makeZip(files){const enc=new TextEncoder(),parts=[],cd=[];let off=0;
+ for(const f of files){const u=new Uint8Array(await f.blob.arrayBuffer()),nm=enc.encode(f.name),c=crc(u);
+  const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint32(14,c,true);h.setUint32(18,u.length,true);h.setUint32(22,u.length,true);h.setUint16(26,nm.length,true);parts.push(h.buffer,nm,f.blob);
+  const e=new DataView(new ArrayBuffer(46));e.setUint32(0,0x02014b50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);e.setUint32(16,c,true);e.setUint32(20,u.length,true);e.setUint32(24,u.length,true);e.setUint16(28,nm.length,true);e.setUint32(42,off,true);cd.push(e.buffer,nm);off+=30+nm.length+u.length}
+ const cs=cd.reduce((s,x)=>s+x.byteLength,0),en=new DataView(new ArrayBuffer(22));en.setUint32(0,0x06054b50,true);en.setUint16(8,files.length,true);en.setUint16(10,files.length,true);en.setUint32(12,cs,true);en.setUint32(16,off,true);
+ return new Blob([...parts,...cd,en.buffer],{type:'application/zip'})}
+async function finish(){const a=await all();if(!a.length){alert('No hay fotos');return}
+ const files=[];for(const[k,x]of a)files.push({name:k+'.jpg',blob:x.blob},{name:k+'.json',blob:new Blob([JSON.stringify(x.meta,null,1)])});
+ const z=await makeZip(files),l=document.createElement('a');l.href=URL.createObjectURL(z);l.download='photoscan_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.zip';l.click()}
+function shot(){$('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opacity=0,120);navigator.vibrate?.(60)}
 
 (async()=>{try{db=await openDB();const a=await all();if(a.length){count=a.length;
- $('old').innerHTML=`Hay <b>${a.length}</b> fotos guardadas de una sesión anterior. <button id="od" class="sec">Descargar</button> <button id="ow" class="red">Borrar</button>`;
- $('od').onclick=finish;$('ow').onclick=async()=>{await wipe();count=0;$('old').textContent='Borrado.'}}}catch(e){}})();
+ $('old').innerHTML=`Hay <b>${a.length}</b> fotos guardadas. <button id="od" class="sec">Descargar</button> <button id="ow" class="red">Borrar</button>`;
+ $('od').onclick=finish;$('ow').onclick=async()=>{await wipe();count=0;$('old').textContent='Borrado.'}}}catch(e){}
+ let ok=false;try{ok=await navigator.xr?.isSessionSupported('immersive-ar')}catch{}
+ $('arst').textContent=ok?'ARCore disponible en este móvil ✓':'No disponible aquí (hace falta Chrome + «Servicios de Google Play para AR» y un móvil compatible)';
+ $('rar').disabled=!ok})();
 
-/* ---- Orientación: vector hacia donde mira la cámara trasera ---- */
-function onOri(e){if(e.alpha==null)return;raw=e;
- const a=e.alpha*R,b=e.beta*R,c=e.gamma*R;
- const f=[-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),
-          -(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),
-          -Math.cos(b)*Math.cos(c)];
+$('go').onclick=async()=>{
+ mode=document.querySelector('input[name=mode]:checked').value;
+ const levels=+$('lv').value,step=+$('stp').value,len=+$('len').value;
+ cfg={levels,step,n:Math.round(360/step),pitch:PITCH[levels],len};nsec=Math.max(1,Math.ceil(len/2.5));
+ try{if(!db)db=await openDB();try{await navigator.wakeLock.request('screen')}catch{}
+  $('start').hidden=true;
+  if(mode==='ar')await startAR();else await startSensor();
+ }catch(e){$('start').hidden=false;alert('Error: '+e)}};
+$('end').onclick=async()=>{if(sess)await sess.end();finish()};
+
+/* ================= MODO SENSORES ================= */
+async function startSensor(){
+ if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw'Permiso de sensores denegado';
+ const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});
+ v.srcObject=s;if('ImageCapture' in window)ic=new ImageCapture(s.getVideoTracks()[0]);
+ addEventListener('deviceorientation',onOri);
+ try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch{}
+ $('fix').onclick=()=>{h0=pose().h};$('man').onclick=()=>capture(null,null,true);
+ $('sec').onclick=()=>{section++;newSection()};newSection();requestAnimationFrame(loop)}
+function newSection(){done=cfg.pitch.map(()=>Array(cfg.n).fill(false));h0=null}
+function onOri(e){if(e.alpha==null)return;raw=e;const a=e.alpha*R,b=e.beta*R,c=e.gamma*R;
+ const f=[-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),-(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),-Math.cos(b)*Math.cos(c)];
  sf=sf.map((x,i)=>x*.6+f[i]*.4);const n=Math.hypot(...sf);sf=sf.map(x=>x/n)}
 const pose=()=>({h:(Math.atan2(sf[0],sf[1])/R+360)%360,e:Math.asin(Math.max(-1,Math.min(1,sf[2])))/R});
 
-/* ---- Inicio ---- */
-$('go').onclick=async()=>{
- const levels=+$('lv').value,step=+$('st').value;
- cfg={step,n:Math.round(360/step),pitch:PITCH[levels]};
- try{
-  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw'Permiso de sensores denegado';
-  if(!db)db=await openDB();
-  const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});
-  v.srcObject=s;track=s.getVideoTracks()[0];if('ImageCapture' in window)ic=new ImageCapture(track);
-  addEventListener('deviceorientation',onOri);
-  try{await navigator.wakeLock.request('screen')}catch{}
-  try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch{}
-  $('start').hidden=true;newSection();requestAnimationFrame(loop);
- }catch(e){alert('Error: '+e+'\n(Hace falta HTTPS y dar permiso a cámara y sensores)')}};
-
-function newSection(){done=cfg.pitch.map(()=>Array(cfg.n).fill(false));h0=null}
-$('fix').onclick=()=>{h0=pose().h};
-$('sec').onclick=()=>{section++;newSection()};
-$('man').onclick=()=>capture(null,null,true);
-$('end').onclick=finish;
-
-/* ---- Bucle: guiado + disparo automático ---- */
 function loop(t){
  const dt=(t-lt)/1000;lt=t;
  if(dt>0){const d=Math.min(1,sf[0]*last[0]+sf[1]*last[1]+sf[2]*last[2]);speed=Math.acos(d)/R/dt;last=sf.slice()}
- const p=pose(),aTol=Math.max(3,cfg.step*.3),pTol=8;let msg='',hint='';cand=null;
- if(h0==null){msg=`Tramo ${section}: apunta al centro del tramo (a ~2 m) y pulsa «Fijar centro»`}
- else{
-  const rel=(p.h-h0+360)%360;
-  cfg.pitch.forEach((pt,l)=>{const k=Math.round(rel/cfg.step)%cfg.n;
-   if(!done[l][k]&&Math.abs(angdiff(rel,k*cfg.step))<aTol&&Math.abs(p.e-pt)<pTol)cand=[l,k]});
+ const p=pose(),aTol=Math.max(3,cfg.step*.3),pTol=8;let msg='',hint='';cand=null;tgt=null;
+ if(innerHeight>innerWidth)msg='Gira el móvil a horizontal';
+ else if(h0==null)msg=`Tramo ${section}/${nsec}: ponte a ~2 m del centro del tramo, apúntalo y pulsa «Fijar centro»`;
+ else{const rel=(p.h-h0+360)%360;
+  cfg.pitch.forEach((pt,l)=>{const k=Math.round(rel/cfg.step)%cfg.n;if(!done[l][k]&&Math.abs(angdiff(rel,k*cfg.step))<aTol&&Math.abs(p.e-pt)<pTol)cand=[l,k]});
   const L=done.findIndex(r=>r.includes(false));
-  if(L<0)msg='Tramo completo. Pulsa «Nuevo tramo» o «Terminar»';
-  else{
-   let bd=999;done[L].forEach((d,k)=>{if(!d){const df=angdiff(rel,k*cfg.step);if(Math.abs(df)<Math.abs(bd))bd=df}});
-   const dp=p.e-cfg.pitch[L];
-   msg=Math.abs(dp)>pTol?(dp>0?'↓ Inclina hacia abajo':'↑ Inclina hacia arriba'):
-       Math.abs(bd)>aTol?(bd>0?'← Muévete a la izquierda':'→ Muévete a la derecha'):'Quieto…';
-   hint=`Altura ${L+1}/${cfg.pitch.length} (inclinación ${cfg.pitch[L]}°) · giro ${Math.abs(bd).toFixed(0)}°`;
-  }
- }
+  if(L<0)msg=section<nsec?`Tramo ${section} completo. Avanza 2,5 m a lo largo de la tubería y pulsa «Siguiente tramo»`:'¡Todo completo! Pulsa «Terminar y descargar»';
+  else{let bd=999;done[L].forEach((d,k)=>{if(!d){const df=angdiff(rel,k*cfg.step);if(Math.abs(df)<Math.abs(bd))bd=df}});
+   const dp=p.e-cfg.pitch[L];tgt={dx:-bd,dy:cfg.pitch[L]-p.e};
+   msg=Math.abs(dp)>pTol?(dp>0?'↓ Inclina hacia abajo':'↑ Inclina hacia arriba'):Math.abs(bd)>aTol?(bd>0?'← Camina hacia tu izquierda':'→ Camina hacia tu derecha'):'Quieto…';
+   hint=` · altura ${L+1}/${cfg.pitch.length}`}}
  if(cand&&speed<12&&!busy){if(!okSince)okSince=t;if(t-okSince>350)capture(cand[0],cand[1],false)}else okSince=0;
- $('msg').textContent=msg;
- $('info').textContent=`Fotos: ${count} · Tramo ${section}${h0!=null?' · '+hint:''}`;
- draw(p);requestAnimationFrame(loop)}
+ $('msg').textContent=msg;$('info').textContent=`Fotos: ${count} · Tramo ${section}/${nsec}${hint}`;draw(p);requestAnimationFrame(loop)}
 
-function draw(p){
- const d=devicePixelRatio||1,w=cv.width=innerWidth*d,h=cv.height=innerHeight*d;g.clearRect(0,0,w,h);
- g.lineWidth=6*d;g.strokeStyle=cand?'#2ecc71':'#f1c40f';g.beginPath();g.arc(w/2,h/2,60*d,0,7);g.stroke();
+function arrowHead(x,y,ang,s){g.beginPath();g.moveTo(x+s*Math.cos(ang),y+s*Math.sin(ang));g.lineTo(x+s*Math.cos(ang+2.5),y+s*Math.sin(ang+2.5));g.lineTo(x+s*Math.cos(ang-2.5),y+s*Math.sin(ang-2.5));g.closePath();g.fill()}
+function draw(p){const d=devicePixelRatio||1,w=cv.width=innerWidth*d,h=cv.height=innerHeight*d;g.clearRect(0,0,w,h);
+ const ok=!!cand,col=ok?'#2ecc71':'#f1c40f';g.strokeStyle=col;g.fillStyle=col;g.lineWidth=5*d;g.beginPath();g.arc(w/2,h/2,40*d,0,7);g.stroke();
  if(h0==null)return;
- const r0=Math.min(w,h)*.17,cx=w-r0-16*d,cy=r0+90*d,rel=(p.h-h0)*R;
- cfg.pitch.forEach((_,l)=>{const r=r0*(1-.25*l);
-  for(let k=0;k<cfg.n;k++){const a=k*cfg.step*R;g.fillStyle=done[l][k]?'#2ecc71':'rgba(255,255,255,.35)';
-   g.beginPath();g.arc(cx+r*Math.sin(a),cy-r*Math.cos(a),(done[l][k]?4:3)*d,0,7);g.fill()}});
+ if(tgt){const ppd=w/65;let x=w/2+tgt.dx*ppd,y=h/2-tgt.dy*ppd;
+  const off=x<60*d||x>w-60*d||y<60*d||y>h-60*d,dist=Math.hypot(x-w/2,y-h/2);
+  if(dist>50*d){const a=Math.atan2(y-h/2,x-w/2);g.setLineDash([14*d,10*d]);g.beginPath();g.moveTo(w/2+46*d*Math.cos(a),h/2+46*d*Math.sin(a));
+   const ex=Math.min(w-40*d,Math.max(40*d,x)),ey=Math.min(h-40*d,Math.max(40*d,y));g.lineTo(ex,ey);g.stroke();g.setLineDash([]);arrowHead(ex,ey,a,off?34*d:0.01)}
+  if(!off){g.lineWidth=8*d;g.beginPath();g.arc(x,y,48*d,0,7);g.stroke();g.beginPath();g.arc(x,y,10*d,0,7);g.fill();g.font=`${20*d}px sans-serif`;g.textAlign='center';g.fillText('FOTO AQUÍ',x,y-62*d)}}
+ const r0=Math.min(w,h)*.15,cx=w-r0-16*d,cy=r0+100*d,rel=(p.h-h0)*R;
+ cfg.pitch.forEach((_,l)=>{const r=r0*(1-.25*l);for(let k=0;k<cfg.n;k++){const a=k*cfg.step*R;g.fillStyle=done[l]?.[k]?'#2ecc71':'rgba(255,255,255,.35)';g.beginPath();g.arc(cx+r*Math.sin(a),cy-r*Math.cos(a),(done[l]?.[k]?4:3)*d,0,7);g.fill()}});
  g.strokeStyle='#e74c3c';g.lineWidth=3*d;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+r0*Math.sin(rel),cy-r0*Math.cos(rel));g.stroke()}
 
-/* ---- Captura ---- */
-async function capture(l,k,manual){
- if(busy)return;busy=true;
- try{
-  let blob;if(ic){try{blob=await ic.takePhoto()}catch{}}
-  if(!blob){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
-   blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95))}
-  const p=pose();count++;
-  const name=`S${section}_${manual?'MAN':'L'+(l+1)+'_'+String(k).padStart(2,'0')}_${String(count).padStart(4,'0')}`;
-  const meta={file:name+'.jpg',section,level:manual?null:l+1,slot:manual?null:k,manual,heading:+p.h.toFixed(1),pitch:+p.e.toFixed(1),
-   relHeading:h0==null?null:+((p.h-h0+360)%360).toFixed(1),alpha:raw?.alpha,beta:raw?.beta,gamma:raw?.gamma,time:new Date().toISOString()};
-  await put(name,{blob,meta});if(!manual)done[l][k]=true;
-  $('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opacity=0,120);navigator.vibrate?.(60);
- }catch(e){count--;$('msg').textContent='Error de captura: '+e}
+async function capture(l,k,manual){if(busy)return;busy=true;
+ try{let blob;if(ic){try{blob=await ic.takePhoto()}catch{}}
+  if(!blob){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95))}
+  const p=pose();count++;const name=`S${section}_${manual?'MAN':'L'+(l+1)+'_'+String(k).padStart(2,'0')}_${String(count).padStart(4,'0')}`;
+  await put(name,{blob,meta:{file:name+'.jpg',mode:'sensor',section,level:manual?null:l+1,slot:manual?null:k,manual,heading:+p.h.toFixed(1),pitch:+p.e.toFixed(1),relHeading:h0==null?null:+((p.h-h0+360)%360).toFixed(1),time:new Date().toISOString()}});
+  if(!manual)done[l][k]=true;shot()}catch(e){count--;$('msg').textContent='Error: '+e}
  busy=false;okSince=0}
 
-/* ---- ZIP sin compresión (sin librerías) ---- */
-const crcT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
-const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return ~c>>>0};
-async function makeZip(files){
- const enc=new TextEncoder(),parts=[],cd=[];let off=0;
- for(const f of files){
-  const u=new Uint8Array(await f.blob.arrayBuffer()),nm=enc.encode(f.name),c=crc(u);
-  const h=new DataView(new ArrayBuffer(30));h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint32(14,c,true);
-  h.setUint32(18,u.length,true);h.setUint32(22,u.length,true);h.setUint16(26,nm.length,true);parts.push(h.buffer,nm,f.blob);
-  const e=new DataView(new ArrayBuffer(46));e.setUint32(0,0x02014b50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);
-  e.setUint32(16,c,true);e.setUint32(20,u.length,true);e.setUint32(24,u.length,true);e.setUint16(28,nm.length,true);e.setUint32(42,off,true);
-  cd.push(e.buffer,nm);off+=30+nm.length+u.length}
- const cs=cd.reduce((s,x)=>s+x.byteLength,0),en=new DataView(new ArrayBuffer(22));
- en.setUint32(0,0x06054b50,true);en.setUint16(8,files.length,true);en.setUint16(10,files.length,true);en.setUint32(12,cs,true);en.setUint32(16,off,true);
- return new Blob([...parts,...cd,en.buffer],{type:'application/zip'})}
-async function finish(){
- const a=await all();if(!a.length){alert('No hay fotos');return}
- const files=[];for(const[k,x]of a){files.push({name:k+'.jpg',blob:x.blob},{name:k+'.json',blob:new Blob([JSON.stringify(x.meta,null,1)])})}
- const z=await makeZip(files),l=document.createElement('a');
- l.href=URL.createObjectURL(z);l.download='photoscan_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.zip';l.click()}
+/* ================= MODO ARCORE (WebXR) ================= */
+let ren,scene,sess,hitSrc,reticle,markG,guide,curMesh,curCone,stations=[],cur=0,phase=0,A,lastF=new THREE.Vector3(),wantMan=false,lineLs=[],lastHit=null,noCam=false;
+const V3=THREE.Vector3;
+async function startAR(){
+ $('arrow').style.display='none';v.style.display=cv.style.display='none';$('sec').style.display='none';
+ ren=new THREE.WebGLRenderer({canvas:$('glc'),alpha:true,antialias:true});ren.xr.enabled=true;
+ scene=new THREE.Scene();
+ reticle=new THREE.Mesh(new THREE.RingGeometry(.07,.1,24).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0x00ff88}));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+ markG=new THREE.Group();scene.add(markG);
+ guide=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xffe600}));guide.frustumCulled=false;guide.visible=false;scene.add(guide);
+ curMesh=new THREE.Mesh(new THREE.SphereGeometry(.25,24,16),new THREE.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.3}));curMesh.visible=false;scene.add(curMesh);
+ curCone=new THREE.Mesh(new THREE.ConeGeometry(.07,.3,16),new THREE.MeshBasicMaterial({color:0xffe600}));curCone.visible=false;scene.add(curCone);
+ sess=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay','camera-access'],domOverlay:{root:$('ui')}});
+ ren.xr.setReferenceSpaceType('local');await ren.xr.setSession(sess);
+ hitSrc=await sess.requestHitTestSource({space:await sess.requestReferenceSpace('viewer')});
+ sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null});
+ $('fix').textContent='Marcar extremo A';phase=0;
+ $('fix').onclick=()=>{if(!lastHit){$('msg').textContent='Apunta a la tubería hasta ver el aro verde';return}
+  if(phase===0){A=lastHit.clone();phase=1;$('fix').textContent='Marcar extremo B'}
+  else if(phase===1){buildPlan(A,lastHit.clone());phase=2;$('fix').style.display='none';reticle.visible=false}};
+ $('man').onclick=()=>{wantMan=true};
+ ren.setAnimationLoop(arFrame)}
+
+function buildPlan(a,b){const up=new V3(0,1,0),ax=b.clone().sub(a);ax.y=0;const len=ax.length(),u=ax.clone().normalize(),n=u.clone().cross(up).normalize();
+ const LV=cfg.levels==3?[[2.2,0],[1.9,1],[1.3,1.8]]:[[2.2,.2],[1.5,1.6]],cols=[0x5dade2,0xaf7ac5,0xf0b27a];stations=[];lineLs=[];
+ LV.forEach(([r,hh],li)=>{const dist=Math.hypot(r,hh),step=2*dist*Math.tan(32.5*R)*.25,per=2*len+2*Math.PI*r,N=Math.max(8,Math.ceil(per/step)),pts=[];
+  for(let k=0;k<N;k++){const s=per*k/N,hf=Math.PI*r;let ap,off;
+   if(s<len){ap=a.clone().addScaledVector(u,s);off=n.clone().multiplyScalar(r)}
+   else if(s<len+hf){const t=(s-len)/r;ap=b.clone();off=n.clone().multiplyScalar(r*Math.cos(t)).addScaledVector(u,r*Math.sin(t))}
+   else if(s<2*len+hf){ap=a.clone().addScaledVector(u,len-(s-len-hf));off=n.clone().multiplyScalar(-r)}
+   else{const t=(s-2*len-hf)/r;ap=a.clone();off=n.clone().multiplyScalar(-r*Math.cos(t)).addScaledVector(u,-r*Math.sin(t))}
+   const pos=ap.clone().add(off);pos.y+=hh;const m=new THREE.Mesh(new THREE.OctahedronGeometry(.045),new THREE.MeshBasicMaterial({color:cols[li]}));m.position.copy(pos);markG.add(m);
+   stations.push({pos,fwd:ap.clone().sub(pos).normalize(),mesh:m,level:li,slot:k});pts.push(pos)}
+  const ln=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:cols[li]}));markG.add(ln);lineLs.push(ln)});
+ cur=0}
+
+function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),vp=frame.getViewerPose(rs);if(!vp)return;
+ const view=vp.views[0],tr=view.transform,P=new V3(tr.position.x,tr.position.y,tr.position.z),Q=new THREE.Quaternion(tr.orientation.x,tr.orientation.y,tr.orientation.z,tr.orientation.w),F=new V3(0,0,-1).applyQuaternion(Q);
+ const dt=(t-lt)/1000;lt=t;if(dt>0){speed=F.angleTo(lastF)/R/dt;lastF.copy(F)}
+ if(phase<2){const h=frame.getHitTestResults(hitSrc);if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);reticle.visible=true;lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z)}else{reticle.visible=false;lastHit=null}
+  $('msg').textContent=phase===0?'Apunta el aro verde al EXTREMO A de la tubería y pulsa Marcar':'Ahora al EXTREMO B';$('info').textContent='Mueve el móvil despacio para que detecte la superficie';
+  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
+ const s=stations[cur];if(!s){$('msg').textContent='¡Recorrido completo!';guide.visible=curMesh.visible=curCone.visible=false;$('arrow').style.display='none';
+  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
+ lineLs.forEach((l,i)=>l.material.opacity=i===s.level?1:.25);lineLs.forEach(l=>l.material.transparent=true);
+ curMesh.visible=curCone.visible=guide.visible=true;curMesh.position.copy(s.pos);curCone.position.copy(s.pos);curCone.quaternion.setFromUnitVectors(new V3(0,1,0),s.fwd);
+ const d=s.pos.clone().sub(P),dist=d.length(),ang=F.angleTo(s.fwd)/R,inPos=dist<.25,ok=inPos&&ang<10;
+ const a0=P.clone().addScaledVector(F,.6);a0.y-=.2;guide.geometry.setFromPoints([a0,s.pos]);
+ curMesh.material.color.set(ok?0x2ecc71:0xffe600);curCone.material.color.set(ok?0x2ecc71:0xffe600);
+ const loc=d.clone().applyQuaternion(Q.clone().invert()),on=loc.z<0&&Math.abs(loc.x/-loc.z)<.6&&Math.abs(loc.y/-loc.z)<.4,ar=$('arrow');
+ ar.style.display=on?'none':'block';ar.style.transform=`rotate(${Math.atan2(-loc.y,loc.x)/R}deg)`;
+ $('msg').textContent=!inPos?`Ve al punto amarillo · ${dist.toFixed(1)} m`:ang>10?`Orienta el móvil hacia la tubería (${ang.toFixed(0)}°)`:'Quieto…';
+ $('info').textContent=`Fotos: ${count} · Punto ${cur+1}/${stations.length} · Altura ${s.level+1}`;
+ if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}
+ else if(ok&&speed<10&&!busy){if(!okSince)okSince=t;if(t-okSince>300){okSince=0;if(grabAR(frame,view,P,Q,s)){s.mesh.material.color.set(0x2ecc71);s.mesh.scale.setScalar(1.8);cur++}}}else okSince=0}
+
+function grabAR(frame,view,P,Q,s){if(!view.camera){if(!noCam){noCam=true;alert('Este navegador no da imagen de cámara dentro de AR: no se pueden guardar fotos en este modo. Usa el modo sensores.')}return false}
+ try{const gl=ren.getContext(),b=new XRWebGLBinding(sess,gl),tex=b.getCameraImage(view.camera),w=view.camera.width,h=view.camera.height;
+  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+  const px=new Uint8ClampedArray(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,px);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);ren.state.reset();
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d'),img=new ImageData(px,w,h),t2=document.createElement('canvas');t2.width=w;t2.height=h;t2.getContext('2d').putImageData(img,0,0);
+  x.translate(0,h);x.scale(1,-1);x.drawImage(t2,0,0);count++;const name=`AR_${s?'L'+(s.level+1)+'_'+String(s.slot).padStart(2,'0'):'MAN'}_${String(count).padStart(4,'0')}`;
+  const meta={file:name+'.jpg',mode:'ar',manual:!s,level:s?s.level+1:null,slot:s?s.slot:null,position:[P.x,P.y,P.z],quaternion:[Q.x,Q.y,Q.z,Q.w],projection:Array.from(view.projectionMatrix),size:[w,h],time:new Date().toISOString()};
+  c.toBlob(bl=>put(name,{blob:bl,meta}),'image/jpeg',.95);shot();return true}catch(e){$('msg').textContent='Error captura AR: '+e;return false}}
 </script></body></html>
