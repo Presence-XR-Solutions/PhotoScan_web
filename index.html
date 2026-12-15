@@ -1,56 +1,42 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>PhotoScan Web</title>
+<title>PhotoScan v3</title>
 <style>
 html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
-video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
-#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top) 10px calc(10px + env(safe-area-inset-bottom))}
-.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;position:relative;z-index:2}
+#glc{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#ui{position:fixed;inset:0;display:none;pointer-events:none}
+#top{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;font-size:18px;text-shadow:0 0 4px #000,0 0 4px #000}
+#ver{font-weight:700}#msg{font-size:22px;font-weight:600}
+#map{position:absolute;top:44px;right:8px;width:150px;height:150px;background:rgba(0,0,0,.35);border-radius:50%}
+#fid{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 4px #000}
+#fid:after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:#fff;border-radius:50%}
+#arrow{position:absolute;left:50%;top:50%;margin:-50px;width:100px;height:100px;font-size:90px;line-height:100px;text-align:center;color:#66ccff;text-shadow:0 0 6px #000;display:none}
+.bar{position:absolute;left:0;right:0;bottom:calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;pointer-events:auto}
 button{font:inherit;padding:12px 16px;border:0;border-radius:10px;background:#1d6fe8;color:#fff}
 button.sec{background:#444}button.red{background:#c0392b}
-#msg{text-align:center;font-size:22px;font-weight:600;text-shadow:0 0 5px #000,0 0 5px #000;padding-top:8px}
-#info{text-align:center;font-size:15px;text-shadow:0 0 5px #000}
-#arrow{position:fixed;left:50%;top:50%;margin:-60px 0 0 -60px;width:120px;height:120px;font-size:110px;line-height:120px;text-align:center;color:#ffe600;text-shadow:0 0 8px #000;display:none;pointer-events:none}
 #start{position:fixed;inset:0;background:#111;padding:24px;overflow:auto;z-index:5}
-#start label{display:block;margin:12px 0}select,input{font:inherit;padding:6px}
-#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 </style></head><body>
-<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas><canvas id="glc" style="display:none"></canvas><div id="flash"></div>
-<div id="ui"><div><div id="msg"></div><div id="info"></div><div id="up" style="text-align:center;font-size:13px;text-shadow:0 0 4px #000"></div></div><div id="arrow">➤</div>
-<div class="bar"><button id="fix">Fijar centro</button><button id="man" class="sec">Foto manual</button>
-<button id="sec" class="sec">Siguiente tramo</button><button id="end" class="red">Terminar</button></div></div>
-<div id="start"><h2>PhotoScan Web</h2>
-<p>Captura guiada para fotogrametría de tuberías. Móvil en horizontal.</p>
-<label><input type="radio" name="mode" value="sensor" checked> <b>Modo sensores</b> (cualquier móvil, fotos a máxima resolución)</label>
-<label><input type="radio" name="mode" value="ar" id="rar" disabled> <b>Modo ARCore</b> (guía en realidad aumentada, imagen de menor resolución) <br><small id="arst">Comprobando…</small></label>
-<label>Qué vas a escanear <select id="obj"><option value="pipe">Tubería / objeto alargado</option><option value="small">Objeto pequeño o mediano (caja, silla, pieza…)</option></select></label>
-<label>Alturas por anillo <select id="lv"><option value="3">3</option><option value="2">2</option></select></label>
-<label>Paso angular (modo sensores) <select id="stp"><option value="15">15°</option><option value="20">20°</option><option value="12">12°</option></select></label>
-<label>Longitud de la tubería (m) <input id="len" type="number" value="5" min="0.5" max="12" step="0.5" style="width:70px"></label>
-<label>Distancia por defecto en AR (m), si no detecta superficie <input id="dst" type="number" value="2" min="1" max="4" step="0.5" style="width:70px"></label>
-<button id="go">Empezar</button><p id="old"></p></div>
+<canvas id="glc"></canvas>
+<div id="ui"><div id="top"><span id="ver">v3</span><span id="msg"></span><span id="cnt"></span></div>
+<canvas id="map" width="150" height="150"></canvas><div id="fid"></div><div id="arrow">➤</div>
+<div class="bar"><button id="fix">Fijar centro</button><button id="man" class="sec">Foto manual</button><button id="rst" class="sec">Reiniciar</button><button id="end" class="red">Terminar</button></div></div>
+<div id="start"><h1>PhotoScan v3</h1><p>Escaneo de objetos con realidad aumentada (ARCore).</p><button id="go">Empezar</button><p id="old"></p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-const $=id=>document.getElementById(id),v=$('v'),cv=$('c'),g=cv.getContext('2d'),R=Math.PI/180;
-const PITCH={3:[0,-25,-50],2:[-8,-40]},angdiff=(a,b)=>((a-b+540)%360)-180;
-let mode,cfg,ic,db,raw,h0=null,section=1,nsec=1,done=[],busy=false,okSince=0,count=0,lt=0,speed=0,cand=null,tgt=null,sf=[0,1,0],last=[0,1,0];
-
-/* ---- almacenamiento y ZIP (compartido) ---- */
+const $=id=>document.getElementById(id),R=Math.PI/180,T=THREE,V3=T.Vector3,VER='v3';
+/* ---- almacenamiento, subida al servidor y ZIP ---- */
+let db,SESSION='obj',sent=0,pumping=false,count=0;const UPLOAD_URL='upload.php',TOKEN='';
 const openDB=()=>new Promise((res,rej)=>{const r=indexedDB.open('photoscan',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-const st=m=>db.transaction('p',m).objectStore('p');
-const put=(k,x)=>new Promise((res,rej)=>{const q=st('readwrite').put(x,k);q.onsuccess=()=>{res();pump()};q.onerror=()=>rej(q.error)});
-const all=()=>new Promise(res=>{const o=[],q=st('readonly').openCursor();q.onsuccess=()=>{const c=q.result;if(c){o.push([c.key,c.value]);c.continue()}else res(o)}});
-const wipe=()=>new Promise(res=>{const q=st('readwrite').clear();q.onsuccess=res});
-const UPLOAD_URL='upload.php',TOKEN='';let SESSION='scan',pumping=false,sent=0;
-const del=k=>new Promise(res=>{const q=st('readwrite').delete(k);q.onsuccess=res});
+const so=m=>db.transaction('p',m).objectStore('p');
+const put=(k,x)=>new Promise((res,rej)=>{const q=so('readwrite').put(x,k);q.onsuccess=()=>{res();pump()};q.onerror=()=>rej(q.error)});
+const all=()=>new Promise(res=>{const o=[],q=so('readonly').openCursor();q.onsuccess=()=>{const c=q.result;if(c){o.push([c.key,c.value]);c.continue()}else res(o)}});
+const del=k=>new Promise(res=>{const q=so('readwrite').delete(k);q.onsuccess=res});
+const wipe=()=>new Promise(res=>{const q=so('readwrite').clear();q.onsuccess=res});
 async function pump(){if(pumping)return;pumping=true;
  try{for(const[k,x]of await all()){const fd=new FormData();fd.append('session',SESSION);fd.append('token',TOKEN);fd.append('name',k);fd.append('photo',x.blob,k+'.jpg');fd.append('meta',JSON.stringify(x.meta));
-  const r=await fetch(UPLOAD_URL,{method:'POST',body:fd});const j=await r.json();if(!j.ok)throw j.error;await del(k);sent++}
-  $('up').dataset.err=''}catch(e){$('up').dataset.err=String(e)}
- pumping=false;upd()}
-async function upd(){const n=(await all()).length,e=$('up').dataset.err;$('up').textContent=`⬆ Subidas ${sent} · Pendientes ${n}`+(e&&n?' ⚠ '+e:'')}
+  const r=await fetch(UPLOAD_URL,{method:'POST',body:fd}),j=await r.json();if(!j.ok)throw j.error;await del(k);sent++}}catch(e){}
+ pumping=false;const n=(await all()).length;$('ver').textContent=VER+(n?' ⬆'+n:'')}
 setInterval(()=>{if(db)pump()},5000);
 const crcT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
 const crc=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return ~c>>>0};
@@ -60,153 +46,97 @@ async function makeZip(files){const enc=new TextEncoder(),parts=[],cd=[];let off
   const e=new DataView(new ArrayBuffer(46));e.setUint32(0,0x02014b50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);e.setUint32(16,c,true);e.setUint32(20,u.length,true);e.setUint32(24,u.length,true);e.setUint16(28,nm.length,true);e.setUint32(42,off,true);cd.push(e.buffer,nm);off+=30+nm.length+u.length}
  const cs=cd.reduce((s,x)=>s+x.byteLength,0),en=new DataView(new ArrayBuffer(22));en.setUint32(0,0x06054b50,true);en.setUint16(8,files.length,true);en.setUint16(10,files.length,true);en.setUint32(12,cs,true);en.setUint32(16,off,true);
  return new Blob([...parts,...cd,en.buffer],{type:'application/zip'})}
-async function finish(){const a=await all();if(!a.length){alert('No hay fotos');return}
- const files=[];for(const[k,x]of a)files.push({name:k+'.jpg',blob:x.blob},{name:k+'.json',blob:new Blob([JSON.stringify(x.meta,null,1)])});
- const z=await makeZip(files),l=document.createElement('a');l.href=URL.createObjectURL(z);l.download='photoscan_'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.zip';l.click()}
-function shot(){$('flash').style.opacity=.7;setTimeout(()=>$('flash').style.opacity=0,120);navigator.vibrate?.(60)}
-
+async function finish(){const a=await all();if(!a.length)return;const files=[];
+ for(const[k,x]of a)files.push({name:k+'.jpg',blob:x.blob},{name:k+'.json',blob:new Blob([JSON.stringify(x.meta,null,1)])});
+ const z=await makeZip(files),l=document.createElement('a');l.href=URL.createObjectURL(z);l.download='photoscan_'+SESSION+'.zip';l.click()}
 (async()=>{try{db=await openDB();const a=await all();if(a.length){count=a.length;
- $('old').innerHTML=`Hay <b>${a.length}</b> fotos guardadas. <button id="od" class="sec">Descargar</button> <button id="ow" class="red">Borrar</button>`;
- $('od').onclick=finish;$('ow').onclick=async()=>{await wipe();count=0;$('old').textContent='Borrado.'}}}catch(e){}
- let ok=false;try{ok=await navigator.xr?.isSessionSupported('immersive-ar')}catch{}
- $('arst').textContent=ok?'ARCore disponible en este móvil ✓':'No disponible aquí (hace falta Chrome + «Servicios de Google Play para AR» y un móvil compatible)';
- $('rar').disabled=!ok})();
+ $('old').innerHTML=`Hay ${a.length} fotos sin subir. <button id="od" class="sec">Descargar ZIP</button> <button id="ow" class="red">Borrar</button>`;
+ $('od').onclick=finish;$('ow').onclick=async()=>{await wipe();count=0;$('old').textContent='Borrado.'}}}catch(e){}})();
 
-$('obj').onchange=()=>{const sm=$('obj').value==='small';$('dst').value=sm?1:2;$('len').disabled=sm};
+/* ---- AR ---- */
+let ren,scene,cam,sess,hitSrc,sq,sqMat,edMat,markG,phase=0,C,D=1,az0=0,S=[],hit=null,dist=0,lt=0,still=0,busy=false,noCam=false;
+const lastP=new V3(),lastF=new V3(),mctx=$('map').getContext('2d');
+const RINGS=[25,55,5],MAPR=[54,38,22];          // elevación de cada anillo (medio, arriba, abajo) y su radio en el mapa
+
 $('go').onclick=async()=>{
- mode=document.querySelector('input[name=mode]:checked').value;SESSION='scan_'+new Date().toISOString().slice(0,19).replace(/[-:T]/g,'').replace(/^(\d{8})(\d{6})$/,'$1_$2');
- const levels=+$('lv').value,step=+$('stp').value,len=+$('len').value;
- cfg={levels,step,n:Math.round(360/step),pitch:PITCH[levels],len,dst:+$('dst').value||2,small:$('obj').value==='small'};nsec=cfg.small?1:Math.max(1,Math.ceil(len/2.5));
- try{if(!db)db=await openDB();try{await navigator.wakeLock.request('screen')}catch{}
-  $('start').hidden=true;
-  if(mode==='ar')await startAR();else await startSensor();
- }catch(e){$('start').hidden=false;alert('Error: '+e)}};
-$('end').onclick=async()=>{if(sess)await sess.end();await pump();const n=(await all()).length;
- if(!n)alert('Todas las fotos están subidas al servidor ✓');else if(confirm(n+' fotos pendientes de subir. ¿Descargarlas como ZIP?'))finish()};
+ try{if(!db)db=await openDB();SESSION='obj_'+new Date().toISOString().slice(0,19).replace(/[-:T]/g,'');
+  if(!(await navigator.xr?.isSessionSupported('immersive-ar')))throw'Este móvil/navegador no ofrece AR. Usa Chrome y activa «Servicios de Google Play para AR».';
+  $('start').hidden=true;await startAR()
+ }catch(e){$('start').hidden=false;$('ui').style.display='none';alert(e)}};
 
-/* ================= MODO SENSORES ================= */
-async function startSensor(){
- if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')throw'Permiso de sensores denegado';
- const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});
- v.srcObject=s;if('ImageCapture' in window)ic=new ImageCapture(s.getVideoTracks()[0]);
- addEventListener('deviceorientation',onOri);
- try{await document.documentElement.requestFullscreen();await screen.orientation.lock('landscape')}catch{}
- $('fix').onclick=()=>{h0=pose().h};$('man').onclick=()=>capture(null,null,true);
- $('sec').onclick=()=>{section++;newSection()};newSection();requestAnimationFrame(loop)}
-function newSection(){done=cfg.pitch.map(()=>Array(cfg.n).fill(false));h0=null}
-function onOri(e){if(e.alpha==null)return;raw=e;const a=e.alpha*R,b=e.beta*R,c=e.gamma*R;
- const f=[-(Math.cos(a)*Math.sin(c)+Math.sin(a)*Math.sin(b)*Math.cos(c)),-(Math.sin(a)*Math.sin(c)-Math.cos(a)*Math.sin(b)*Math.cos(c)),-Math.cos(b)*Math.cos(c)];
- sf=sf.map((x,i)=>x*.6+f[i]*.4);const n=Math.hypot(...sf);sf=sf.map(x=>x/n)}
-const pose=()=>({h:(Math.atan2(sf[0],sf[1])/R+360)%360,e:Math.asin(Math.max(-1,Math.min(1,sf[2])))/R});
-
-function loop(t){
- const dt=(t-lt)/1000;lt=t;
- if(dt>0){const d=Math.min(1,sf[0]*last[0]+sf[1]*last[1]+sf[2]*last[2]);speed=Math.acos(d)/R/dt;last=sf.slice()}
- const p=pose(),aTol=Math.max(5,cfg.step*.4),pTol=12;let msg='',hint='';cand=null;tgt=null;
- if(innerHeight>innerWidth)msg='Gira el móvil a horizontal';
- else if(h0==null)msg=`Tramo ${section}/${nsec}: colócate a una distancia donde veas bien el objeto, apunta a su centro y pulsa «Fijar centro»`;
- else{const rel=(p.h-h0+360)%360;
-  cfg.pitch.forEach((pt,l)=>{const k=Math.round(rel/cfg.step)%cfg.n;if(!done[l][k]&&Math.abs(angdiff(rel,k*cfg.step))<aTol&&Math.abs(p.e-pt)<pTol)cand=[l,k]});
-  const L=done.findIndex(r=>r.includes(false));
-  if(L<0)msg=section<nsec?`Tramo ${section} completo. Avanza 2,5 m a lo largo de la tubería y pulsa «Siguiente tramo»`:'¡Todo completo! Pulsa «Terminar y descargar»';
-  else{let bd=999;done[L].forEach((d,k)=>{if(!d){const df=angdiff(rel,k*cfg.step);if(Math.abs(df)<Math.abs(bd))bd=df}});
-   const dp=p.e-cfg.pitch[L];tgt={dx:-bd,dy:cfg.pitch[L]-p.e};
-   msg=Math.abs(dp)>pTol?(dp>0?'↓ Inclina hacia abajo':'↑ Inclina hacia arriba'):Math.abs(bd)>aTol?(bd>0?'← Camina hacia tu izquierda':'→ Camina hacia tu derecha'):'Quieto…';
-   hint=` · altura ${L+1}/${cfg.pitch.length}`}}
- if(cand&&speed<20&&!busy){if(!okSince)okSince=t;if(t-okSince>250)capture(cand[0],cand[1],false)}else okSince=0;
- $('msg').textContent=msg;$('info').textContent=`Fotos: ${count} · Tramo ${section}/${nsec}${hint} · Rumbo ${p.h.toFixed(0)}° Incl ${p.e.toFixed(0)}°`;draw(p);requestAnimationFrame(loop)}
-
-function arrowHead(x,y,ang,s){g.beginPath();g.moveTo(x+s*Math.cos(ang),y+s*Math.sin(ang));g.lineTo(x+s*Math.cos(ang+2.5),y+s*Math.sin(ang+2.5));g.lineTo(x+s*Math.cos(ang-2.5),y+s*Math.sin(ang-2.5));g.closePath();g.fill()}
-function draw(p){const d=devicePixelRatio||1,w=cv.width=innerWidth*d,h=cv.height=innerHeight*d;g.clearRect(0,0,w,h);
- const ok=!!cand,col=ok?'#2ecc71':'#f1c40f';g.strokeStyle=col;g.fillStyle=col;g.lineWidth=5*d;g.beginPath();g.arc(w/2,h/2,40*d,0,7);g.stroke();
- if(h0==null)return;
- if(tgt){const ppd=w/65;let x=w/2+tgt.dx*ppd,y=h/2-tgt.dy*ppd;
-  const off=x<60*d||x>w-60*d||y<60*d||y>h-60*d,dist=Math.hypot(x-w/2,y-h/2);
-  if(dist>50*d){const a=Math.atan2(y-h/2,x-w/2);g.setLineDash([14*d,10*d]);g.beginPath();g.moveTo(w/2+46*d*Math.cos(a),h/2+46*d*Math.sin(a));
-   const ex=Math.min(w-40*d,Math.max(40*d,x)),ey=Math.min(h-40*d,Math.max(40*d,y));g.lineTo(ex,ey);g.stroke();g.setLineDash([]);arrowHead(ex,ey,a,off?34*d:0.01)}
-  if(!off){g.lineWidth=8*d;g.beginPath();g.arc(x,y,48*d,0,7);g.stroke();g.beginPath();g.arc(x,y,10*d,0,7);g.fill();g.font=`${20*d}px sans-serif`;g.textAlign='center';g.fillText('FOTO AQUÍ',x,y-62*d)}}
- const r0=Math.min(w,h)*.15,cx=w-r0-16*d,cy=r0+100*d,rel=(p.h-h0)*R;
- cfg.pitch.forEach((_,l)=>{const r=r0*(1-.25*l);for(let k=0;k<cfg.n;k++){const a=k*cfg.step*R;g.fillStyle=done[l]?.[k]?'#2ecc71':'rgba(255,255,255,.35)';g.beginPath();g.arc(cx+r*Math.sin(a),cy-r*Math.cos(a),(done[l]?.[k]?4:3)*d,0,7);g.fill()}});
- g.strokeStyle='#e74c3c';g.lineWidth=3*d;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+r0*Math.sin(rel),cy-r0*Math.cos(rel));g.stroke()}
-
-async function capture(l,k,manual){if(busy)return;busy=true;
- try{let blob;if(ic){try{blob=await ic.takePhoto()}catch{}}
-  if(!blob){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95))}
-  const p=pose();count++;const name=`S${section}_${manual?'MAN':'L'+(l+1)+'_'+String(k).padStart(2,'0')}_${String(count).padStart(4,'0')}`;
-  await put(name,{blob,meta:{file:name+'.jpg',mode:'sensor',section,level:manual?null:l+1,slot:manual?null:k,manual,heading:+p.h.toFixed(1),pitch:+p.e.toFixed(1),relHeading:h0==null?null:+((p.h-h0+360)%360).toFixed(1),time:new Date().toISOString()}});
-  if(!manual)done[l][k]=true;shot()}catch(e){count--;$('msg').textContent='Error: '+e}
- busy=false;okSince=0}
-
-/* ================= MODO ARCORE (WebXR) ================= */
-let ren,scene,sess,hitSrc,reticle,markG,guide,curMesh,curCone,stations=[],cur=0,phase=0,A,lastF=new THREE.Vector3(),wantMan=false,lineLs=[],lastHit=null,noCam=false,lastSurf=false,lastDist=0;
-const V3=THREE.Vector3;
 async function startAR(){
- $('arrow').style.display='none';v.style.display=cv.style.display='none';$('glc').style.display='block';document.querySelector('.bar').addEventListener('beforexrselect',e=>e.preventDefault());$('sec').style.display='none';
- ren=new THREE.WebGLRenderer({canvas:$('glc'),alpha:true,antialias:true});ren.xr.enabled=true;
- scene=new THREE.Scene();
- const rm=new THREE.MeshBasicMaterial({color:0xff9900});reticle=new THREE.Group();reticle.userData.rm=rm;reticle.add(new THREE.Mesh(new THREE.RingGeometry(.07,.1,24).rotateX(-Math.PI/2),rm),new THREE.Mesh(new THREE.SphereGeometry(.05,12,8),rm));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
- markG=new THREE.Group();scene.add(markG);
- guide=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new V3(),new V3(0,0,-1)]),new THREE.LineBasicMaterial({color:0xffe600}));guide.frustumCulled=false;guide.visible=false;scene.add(guide);
- curMesh=new THREE.Mesh(new THREE.SphereGeometry(.35,24,16),new THREE.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.3}));curMesh.visible=false;scene.add(curMesh);
- curCone=new THREE.Mesh(new THREE.ConeGeometry(.07,.3,16),new THREE.MeshBasicMaterial({color:0xffe600}));curCone.visible=false;scene.add(curCone);
+ $('ui').style.display='block';
+ ren=new T.WebGLRenderer({canvas:$('glc'),alpha:true,antialias:true});ren.xr.enabled=true;scene=new T.Scene();cam=new T.PerspectiveCamera();
+ markG=new T.Group();scene.add(markG);
+ sqMat=new T.MeshBasicMaterial({color:0xffe600,transparent:true,opacity:.35,side:T.DoubleSide,depthWrite:false});edMat=new T.LineBasicMaterial({color:0xffe600});
+ const g=new T.PlaneGeometry(.5,.5).rotateX(-Math.PI/2);sq=new T.Group();sq.add(new T.Mesh(g,sqMat),new T.LineSegments(new T.EdgesGeometry(g),edMat));
+ sq.matrixAutoUpdate=false;sq.visible=false;scene.add(sq);
  sess=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay','camera-access'],domOverlay:{root:$('ui')}});
  ren.xr.setReferenceSpaceType('local');await ren.xr.setSession(sess);
  hitSrc=await sess.requestHitTestSource({space:await sess.requestReferenceSpace('viewer')});
- sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null});
- $('fix').textContent=cfg.small?'Fijar centro y distancia':'Marcar extremo A';phase=0;
- $('fix').onclick=()=>{if(!lastHit)return;
-  if(phase===0){A=lastHit.clone();if(lastSurf)cfg.dst=Math.min(4,Math.max(.4,lastDist));if(cfg.small)A.addScaledVector(lastF,cfg.dst*.15);addLabel(cfg.small?'●':'A',A);if(cfg.small){const Bp=A.clone();Bp.x+=.001;buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false;return}phase=1;$('fix').textContent='Marcar extremo B'}
-  else if(phase===1){const Bp=lastHit.clone();addLabel('B',Bp);buildPlan(A,Bp);phase=2;$('fix').style.display='none';reticle.visible=false}};
- $('man').onclick=()=>{wantMan=true};
- ren.setAnimationLoop(arFrame)}
+ sess.addEventListener('end',()=>{ren.setAnimationLoop(null);sess=null;$('ui').style.display='none';$('start').hidden=false});
+ document.querySelector('.bar').addEventListener('beforexrselect',e=>e.preventDefault());
+ reset();ren.setAnimationLoop(loop)}
 
-function addLabel(t,pos){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle='#ff9900';x.beginPath();x.arc(64,64,60,0,7);x.fill();x.fillStyle='#000';x.font='bold 84px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(t,64,70);
- const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));sp.scale.set(.25,.25,1);sp.position.copy(pos).add(new V3(0,.35,0));markG.add(sp);
- const pole=new THREE.Mesh(new THREE.CylinderGeometry(.01,.01,.35,6),new THREE.MeshBasicMaterial({color:0xff9900}));pole.position.copy(pos).add(new V3(0,.17,0));markG.add(pole)}
-function buildPlan(a,b){const up=new V3(0,1,0),ax=b.clone().sub(a);ax.y=0;const len=ax.length(),u=ax.clone().normalize(),n=u.clone().cross(up).normalize();
- const D=cfg.dst,K=D/2,LV=cfg.levels==3?[[D,0],[D*.85,K],[D*.6,K*1.8]]:[[D,.2*K],[D*.7,1.6*K]],cols=[0x5dade2,0xaf7ac5,0xf0b27a];stations=[];lineLs=[];
- LV.forEach(([r,hh],li)=>{const dist=Math.hypot(r,hh),step=2*dist*Math.tan(32.5*R)*.25,per=2*len+2*Math.PI*r,N=Math.max(8,Math.ceil(per/step)),pts=[];
-  for(let k=0;k<N;k++){const s=per*k/N,hf=Math.PI*r;let ap,off;
-   if(s<len){ap=a.clone().addScaledVector(u,s);off=n.clone().multiplyScalar(r)}
-   else if(s<len+hf){const t=(s-len)/r;ap=b.clone();off=n.clone().multiplyScalar(r*Math.cos(t)).addScaledVector(u,r*Math.sin(t))}
-   else if(s<2*len+hf){ap=a.clone().addScaledVector(u,len-(s-len-hf));off=n.clone().multiplyScalar(-r)}
-   else{const t=(s-2*len-hf)/r;ap=a.clone();off=n.clone().multiplyScalar(-r*Math.cos(t)).addScaledVector(u,-r*Math.sin(t))}
-   const pos=ap.clone().add(off);pos.y+=hh;const m=new THREE.Mesh(new THREE.OctahedronGeometry(.045),new THREE.MeshBasicMaterial({color:cols[li]}));m.position.copy(pos);markG.add(m);
-   stations.push({pos,fwd:ap.clone().sub(pos).normalize(),mesh:m,level:li,slot:k});pts.push(pos)}
-  const ln=new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:cols[li]}));markG.add(ln);lineLs.push(ln)});
- const cyl=new THREE.Mesh(new THREE.CylinderGeometry(.04,.04,a.distanceTo(b),12),new THREE.MeshBasicMaterial({color:0xff9900,transparent:true,opacity:.6}));
- cyl.position.copy(a).add(b).multiplyScalar(.5);cyl.quaternion.setFromUnitVectors(new V3(0,1,0),b.clone().sub(a).normalize());markG.add(cyl);cur=0}
+function reset(){phase=0;S=[];while(markG.children.length)markG.remove(markG.children[0]);$('fix').style.display='';$('cnt').textContent=''}
+$('rst').onclick=reset;
+$('man').onclick=()=>{want=true};let want=false;
+$('end').onclick=async()=>{if(sess)await sess.end();await pump();const n=(await all()).length;if(n&&confirm(n+' fotos sin subir al servidor. ¿Descargarlas como ZIP?'))finish()};
+$('fix').onclick=()=>{if(phase!==0||!hit)return;
+ D=Math.min(4,Math.max(.4,dist));C=hit.clone();C.y+=.12;          // centro: punto marcado, 12 cm por encima de la superficie
+ az0=Math.atan2(lastP.z-C.z,lastP.x-C.x);build();phase=1;sq.visible=false;$('fix').style.display='none'};
 
-function arFrame(t,frame){if(!frame)return;const rs=ren.xr.getReferenceSpace(),vp=frame.getViewerPose(rs);if(!vp)return;
- const view=vp.views[0],tr=view.transform,P=new V3(tr.position.x,tr.position.y,tr.position.z),Q=new THREE.Quaternion(tr.orientation.x,tr.orientation.y,tr.orientation.z,tr.orientation.w),F=new V3(0,0,-1).applyQuaternion(Q);
- const dt=(t-lt)/1000;lt=t;if(dt>0){speed=F.angleTo(lastF)/R/dt;lastF.copy(F)}
- if(phase<2){const h=frame.getHitTestResults(hitSrc);let surf=false;
-  if(h.length){const hp=h[0].getPose(rs);reticle.matrix.fromArray(hp.transform.matrix);lastHit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z);surf=true}
-  else{lastHit=P.clone().addScaledVector(F,cfg.dst*.75);reticle.matrix.compose(lastHit,new THREE.Quaternion(),new V3(1,1,1))}
-  lastSurf=surf;lastDist=P.distanceTo(lastHit);const sc=Math.max(1,lastDist*1.5);reticle.matrix.scale(new V3(sc,sc,sc));reticle.visible=true;reticle.userData.rm.color.set(surf?0x00ff88:0xff9900);
-  $('msg').textContent=phase===0?(cfg.small?'Apunta al objeto: el aro se pega a su superficie. Ponte a la distancia de trabajo y pulsa «Fijar»':'Apunta al EXTREMO A de la tubería y pulsa Marcar'):'Ahora al EXTREMO B y pulsa Marcar';$('info').textContent=surf?`Superficie detectada ✓ · distancia ${lastDist.toFixed(2)} m (será la distancia de los anillos)`:`Sin superficie: se marca un punto ${(cfg.dst*.75).toFixed(1)} m delante (punto naranja). Ponte a esa distancia del objeto`;
-  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
- const s=stations[cur];if(!s){$('msg').textContent='¡Recorrido completo!';guide.visible=curMesh.visible=curCone.visible=false;$('arrow').style.display='none';
-  if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}return}
- lineLs.forEach((l,i)=>l.material.opacity=i===s.level?1:.25);lineLs.forEach(l=>l.material.transparent=true);
- curMesh.visible=curCone.visible=guide.visible=true;curMesh.position.copy(s.pos);curCone.position.copy(s.pos);curCone.quaternion.setFromUnitVectors(new V3(0,1,0),s.fwd);
- const d=s.pos.clone().sub(P),dist=d.length(),ang=F.angleTo(s.fwd)/R,TP=Math.max(.12,.175*cfg.dst),inPos=dist<TP,ok=inPos&&ang<15;
- const a0=P.clone().addScaledVector(F,.6);a0.y-=.2;guide.geometry.setFromPoints([a0,s.pos]);
- curMesh.scale.setScalar(TP/.35);curMesh.material.color.set(ok?0x2ecc71:0xffe600);curCone.material.color.set(ok?0x2ecc71:0xffe600);
- const loc=d.clone().applyQuaternion(Q.clone().invert()),on=loc.z<0&&Math.abs(loc.x/-loc.z)<.6&&Math.abs(loc.y/-loc.z)<.4,ar=$('arrow');
- ar.style.display=on?'none':'block';ar.style.transform=`rotate(${Math.atan2(-loc.y,loc.x)/R}deg)`;
- const side=loc.z>0?'detrás de ti':(loc.x>0?'a tu derecha':'a tu izquierda');
- $('msg').textContent=!inPos?`Ve a la esfera amarilla (${side}) · ${dist.toFixed(1)} m`:ang>15?`Gira el móvil hacia la tubería (${ang.toFixed(0)}° de más)`:'¡Quieto! Haciendo foto…';
- $('info').textContent=`Fotos: ${count} · Anillo a ${cfg.dst.toFixed(1)} m · Punto ${cur+1}/${stations.length} · Posición ${dist.toFixed(2)} m ${inPos?'✓':'✗(<'+TP.toFixed(2)+')'} · Orientación ${ang.toFixed(0)}° ${ang<15?'✓':'✗(<15)'}`;
- if(wantMan){wantMan=false;grabAR(frame,view,P,Q,null)}
- else if(ok&&speed<15&&!busy){if(!okSince)okSince=t;if(t-okSince>250){okSince=0;if(grabAR(frame,view,P,Q,s)){s.mesh.material.color.set(0x2ecc71);s.mesh.scale.setScalar(1.8);cur++}}}else okSince=0}
+/* anillos: medio, arriba, abajo. Cada posición es un rectángulo que mira al objeto */
+function build(){S=[];const fp=2*D*Math.tan(32.5*R);
+ const mark=new T.Mesh(new T.SphereGeometry(.02,12,8),new T.MeshBasicMaterial({color:0xffffff}));mark.position.copy(C);markG.add(mark);
+ RINGS.forEach((e,l)=>{const r=D*Math.cos(e*R),hh=D*Math.sin(e*R),N=Math.max(8,Math.ceil(2*Math.PI*r/(fp*.25)));
+  for(let k=0;k<N;k++){const a=az0+k*2*Math.PI/N,pos=new V3(C.x+r*Math.cos(a),C.y+hh,C.z+r*Math.sin(a));
+   const m=new T.Mesh(new T.PlaneGeometry(.3,.17),new T.MeshBasicMaterial({color:0x66ccff,transparent:true,opacity:.3,side:T.DoubleSide,depthWrite:false}));
+   m.position.copy(pos);m.lookAt(C);m.add(new T.LineSegments(new T.EdgesGeometry(m.geometry),new T.LineBasicMaterial({color:0xffffff})));markG.add(m);
+   S.push({pos,fwd:C.clone().sub(pos).normalize(),m,l,k,N,done:false})}})}
 
-function grabAR(frame,view,P,Q,s){if(!view.camera){if(!noCam){noCam=true;alert('Este navegador no da imagen de cámara dentro de AR: no se pueden guardar fotos en este modo. Usa el modo sensores.')}return false}
+function loop(t,fr){try{if(fr)update(t,fr)}catch(e){$('msg').textContent='Error: '+e.message}ren.render(scene,cam)}
+
+function update(t,fr){
+ const rs=ren.xr.getReferenceSpace(),vp=fr.getViewerPose(rs);if(!vp)return;
+ const view=vp.views[0],tr=view.transform,P=new V3(tr.position.x,tr.position.y,tr.position.z),Q=new T.Quaternion(tr.orientation.x,tr.orientation.y,tr.orientation.z,tr.orientation.w),F=new V3(0,0,-1).applyQuaternion(Q);
+ const dt=(t-lt)/1000;lt=t;let ps=0,as=0;if(dt>0){ps=P.distanceTo(lastP)/dt;as=F.angleTo(lastF)/R/dt}lastP.copy(P);lastF.copy(F);
+ if(ps>.12||as>18)still=0;else if(!still)still=t;
+ if(phase===0){
+  const h=fr.getHitTestResults(hitSrc);let surf=false;
+  if(h.length){const hp=h[0].getPose(rs);sq.matrix.fromArray(hp.transform.matrix);hit=new V3(hp.transform.position.x,hp.transform.position.y,hp.transform.position.z);surf=true}
+  else{hit=P.clone().addScaledVector(F,1);sq.matrix.compose(hit,new T.Quaternion(),new V3(1,1,1))}
+  dist=P.distanceTo(hit);sq.visible=true;
+  const col=!surf?0xff9900:(still&&t-still>400)?0x2ecc71:0xffe600;sqMat.color.set(col);edMat.color.set(col);
+  $('msg').textContent=surf?dist.toFixed(1)+' m':'Busca superficie';$('arrow').style.display='none';
+  if(want){want=false;grab(fr,view,P,Q,null)}return}
+ /* escaneo */
+ let best=null,bd=1e9,cand=null;const TP=Math.min(.4,Math.max(.12,.2*D));
+ S.forEach(s=>{if(s.done)return;const d=s.pos.distanceTo(P);if(d<bd){bd=d;best=s}if(d<TP&&F.angleTo(s.fwd)<18*R)cand=s});
+ S.forEach(s=>s.m.material.opacity=s.done?.45:(s===best?.6:.3));
+ const nd=S.filter(s=>s.done).length;$('cnt').textContent=nd+'/'+S.length;$('msg').textContent=best?'':'✓ Completo';
+ const ar=$('arrow');
+ if(best&&bd>TP*1.5){const loc=best.pos.clone().sub(P).applyQuaternion(Q.clone().invert()),on=loc.z<0&&Math.abs(loc.x/-loc.z)<.7&&Math.abs(loc.y/-loc.z)<.5;
+  ar.style.display=on?'none':'block';ar.style.transform=`rotate(${Math.atan2(-loc.y,loc.x)/R}deg)`}else ar.style.display='none';
+ if(want){want=false;grab(fr,view,P,Q,null)}
+ else if(cand&&still&&t-still>250&&!busy&&grab(fr,view,P,Q,cand)){cand.done=true;cand.m.material.color.set(0x2ecc71)}
+ drawMap(P)}
+
+function drawMap(P){const c=mctx;c.clearRect(0,0,150,150);c.lineWidth=1;c.strokeStyle='rgba(255,255,255,.3)';
+ MAPR.forEach(r=>{c.beginPath();c.arc(75,75,r,0,7);c.stroke()});
+ S.forEach(s=>{const th=s.k*2*Math.PI/s.N+Math.PI/2;c.fillStyle=s.done?'#2ecc71':'#66ccff';c.beginPath();c.arc(75+MAPR[s.l]*Math.cos(th),75+MAPR[s.l]*Math.sin(th),s.done?4:3,0,7);c.fill()});
+ const th=Math.atan2(P.z-C.z,P.x-C.x)-az0+Math.PI/2;c.strokeStyle='#e74c3c';c.lineWidth=3;c.beginPath();c.moveTo(75,75);c.lineTo(75+58*Math.cos(th),75+58*Math.sin(th));c.stroke()}
+
+/* ---- captura (imagen de la cámara AR) ---- */
+function grab(fr,view,P,Q,s){
+ if(!view.camera){if(!noCam){noCam=true;alert('Este navegador no da imagen de cámara dentro de AR: no se pueden guardar fotos.')}return false}
  try{const gl=ren.getContext(),b=new XRWebGLBinding(sess,gl),tex=b.getCameraImage(view.camera),w=view.camera.width,h=view.camera.height;
   const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
   const px=new Uint8ClampedArray(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,px);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);ren.state.reset();
-  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d'),img=new ImageData(px,w,h),t2=document.createElement('canvas');t2.width=w;t2.height=h;t2.getContext('2d').putImageData(img,0,0);
-  x.translate(0,h);x.scale(1,-1);x.drawImage(t2,0,0);count++;const name=`AR_${s?'L'+(s.level+1)+'_'+String(s.slot).padStart(2,'0'):'MAN'}_${String(count).padStart(4,'0')}`;
-  const meta={file:name+'.jpg',mode:'ar',manual:!s,level:s?s.level+1:null,slot:s?s.slot:null,position:[P.x,P.y,P.z],quaternion:[Q.x,Q.y,Q.z,Q.w],projection:Array.from(view.projectionMatrix),size:[w,h],time:new Date().toISOString()};
-  c.toBlob(bl=>put(name,{blob:bl,meta}),'image/jpeg',.95);shot();return true}catch(e){$('msg').textContent='Error captura AR: '+e;return false}}
+  const t2=document.createElement('canvas');t2.width=w;t2.height=h;t2.getContext('2d').putImageData(new ImageData(px,w,h),0,0);
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.translate(0,h);x.scale(1,-1);x.drawImage(t2,0,0);
+  count++;const name=`O_${String(count).padStart(4,'0')}_${s?'L'+(s.l+1)+'_'+String(s.k).padStart(2,'0'):'MAN'}`;
+  const meta={file:name+'.jpg',version:VER,manual:!s,ring:s?s.l+1:null,slot:s?s.k:null,center:C?[C.x,C.y,C.z]:null,distance:D,position:[P.x,P.y,P.z],quaternion:[Q.x,Q.y,Q.z,Q.w],projection:Array.from(view.projectionMatrix),size:[w,h],time:new Date().toISOString()};
+  c.toBlob(bl=>put(name,{blob:bl,meta}),'image/jpeg',.95);navigator.vibrate?.(60);return true}
+ catch(e){$('msg').textContent='Error captura';return false}}
 </script></body></html>
