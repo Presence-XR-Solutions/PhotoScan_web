@@ -183,5 +183,4 @@ function grab(fr,view,P,Q,s){
   const meta={file:name+'.jpg',version:VER,mode:'arcore',manual:!s,ring:s?s.l+1:null,slot:s?s.k:null,center:C?[C.x,C.y,C.z]:null,distance:D,position:[P.x,P.y,P.z],quaternion:[Q.x,Q.y,Q.z,Q.w],projection:Array.from(view.projectionMatrix),size:[w,h],time:new Date().toISOString()};
   c.toBlob(bl=>put(name,{blob:bl,meta}),'image/jpeg',.95);shot();return true}
  catch(e){$('msg').textContent='Error captura';return false}}
-let holdT=0;
 </script></body></html>
